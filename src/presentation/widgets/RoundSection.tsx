@@ -21,6 +21,8 @@ import { useTranslation } from '@/presentation/i18n/useTranslation';
 
 export interface RoundSectionProps {
   round: Round;
+  /** Fortlaufende Nummer des ersten Spiels dieser Runde im ganzen Bogen (wie in der Uebersicht). */
+  firstGameNumber: number;
   players: readonly Player[];
   scoresByGame: ReadonlyMap<string, GameScore>;
   bockLevelByGame: ReadonlyMap<string, BockLevel>;
@@ -36,6 +38,7 @@ function formatPoints(points: number): string {
 
 export function RoundSection({
   round,
+  firstGameNumber,
   players,
   scoresByGame,
   bockLevelByGame,
@@ -73,7 +76,7 @@ export function RoundSection({
         <Text variant="titleMedium">{t('sheet.roundTitle', { n: round.index + 1 })}</Text>
       </View>
       <Divider />
-      {/* Neueste zuerst; die Spielnummer bleibt die chronologische. */}
+      {/* Neueste zuerst; die Spielnummer ist die fortlaufende chronologische (ueber alle Runden). */}
       {round.games
         .map((game, i) => ({ game, i }))
         .reverse()
@@ -88,8 +91,8 @@ export function RoundSection({
               onLongPress={() => setDeleteTarget(game)}
             >
               <View style={{ flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 10 }}>
-                <View style={{ width: 28 }}>
-                  <Text variant="bodyLarge">{i + 1}.</Text>
+                <View style={{ minWidth: 40 }}>
+                  <Text variant="bodyLarge">{firstGameNumber + i}.</Text>
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text
@@ -132,8 +135,8 @@ export function RoundSection({
             onLongPress={() => setDeleteTarget(game)}
           >
             <View style={{ flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 10 }}>
-              <View style={{ width: 28 }}>
-                <Text variant="bodyLarge">{i + 1}.</Text>
+              <View style={{ minWidth: 40 }}>
+                <Text variant="bodyLarge">{firstGameNumber + i}.</Text>
               </View>
               <View style={{ flex: 1 }}>
                 <Text variant="bodyMedium">

@@ -8,7 +8,23 @@ import { useTranslation } from '@/presentation/i18n/useTranslation';
 import { FONT_SCALE } from '@/presentation/theme/theme';
 
 const ROW_HEIGHT = 28;
-const NUMBER_COL_WIDTH = 22;
+const NBSP = ' ';
+const NUMBER_COL_MIN_WIDTH = 16;
+
+/**
+ * Grobe Breitenschaetzung (bodySmall, 12 * FONT_SCALE) fuer die Spielnummer-Spalte,
+ * damit sie nur so breit ist wie noetig. Ziffern ~0.56em, Leerraum ~0.26em, Buchstaben ~0.7em.
+ */
+function estimateTextWidth(text: string): number {
+  const em = 12 * FONT_SCALE;
+  let w = 0;
+  for (const ch of text) {
+    if (ch >= '0' && ch <= '9') w += 0.56 * em;
+    else if (ch === NBSP || ch === ' ') w += 0.26 * em;
+    else w += 0.7 * em;
+  }
+  return Math.ceil(w) + 2;
+}
 const VISIBLE_ROWS = 8;
 
 export interface ScoreboardProps {
@@ -53,6 +69,21 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
     }
     runningByGame.push(new Map(running));
   }
+
+  // Spielnummer (+ Bock-Kuerzel) je Zeile; Leerzeichen ist geschuetzt, damit nichts umbricht.
+  const numberLabels = pointsByGame.map((row, idx) => {
+    const bock =
+      row.bockLevel === BockLevel.single
+        ? t('sheet.bockSingleShort')
+        : row.bockLevel === BockLevel.double
+          ? t('sheet.bockDoubleShort')
+          : '';
+    return bock === '' ? `${idx + 1}` : `${idx + 1}${NBSP}${bock}`;
+  });
+  const numberColWidth = Math.max(
+    NUMBER_COL_MIN_WIDTH,
+    ...numberLabels.map((label) => estimateTextWidth(label)),
+  );
 
   function colorForPoints(points: number): string | undefined {
     if (points > 0) return theme.colors.primary;
@@ -102,7 +133,7 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
 
         {/* Header */}
         <View style={{ flexDirection: 'row', paddingVertical: 6 }}>
-          <View style={{ width: NUMBER_COL_WIDTH }} />
+          <View style={{ width: numberColWidth }} />
           {players.map((p) => (
             <View key={p.id} style={{ flex: 1 }}>
               <Text
@@ -135,7 +166,7 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
                     : undefined,
               }}
             >
-              <View style={{ width: NUMBER_COL_WIDTH, alignItems: 'flex-end' }}>
+              <View style={{ width: numberColWidth }}>
                 <Text
                   variant="bodySmall"
                   style={{
@@ -144,18 +175,8 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
                     fontVariant: ['tabular-nums'],
                   }}
                 >
-                  {idx + 1}
+                  {numberLabels[idx]}
                 </Text>
-                {row.bockLevel === BockLevel.single || row.bockLevel === BockLevel.double ? (
-                  <Text
-                    variant="labelSmall"
-                    style={{ textAlign: 'right', color: theme.colors.onSurfaceVariant }}
-                  >
-                    {row.bockLevel === BockLevel.single
-                      ? t('sheet.bockSingleShort')
-                      : t('sheet.bockDoubleShort')}
-                  </Text>
-                ) : null}
               </View>
               {players.map((p) => {
                 const isSittingOut = p.id === row.sittingOutPlayerId;
@@ -220,7 +241,7 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
 
         {/* Totals */}
         <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}>
-          <View style={{ width: NUMBER_COL_WIDTH }}>
+          <View style={{ width: numberColWidth }}>
             <Text variant="titleMedium" style={{ textAlign: 'right' }}>
               Σ
             </Text>

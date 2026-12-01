@@ -400,6 +400,12 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
             <RoundSection
               key={r.index}
               round={r}
+              firstGameNumber={
+                1 +
+                sheet.rounds
+                  .filter((other) => other.index < r.index)
+                  .reduce((sum, other) => sum + other.games.length, 0)
+              }
               players={players}
               scoresByGame={scoresByGame}
               bockLevelByGame={levels}
