@@ -8,6 +8,7 @@ import { useTranslation } from '@/presentation/i18n/useTranslation';
 import { FONT_SCALE } from '@/presentation/theme/theme';
 
 const ROW_HEIGHT = 28;
+const NUMBER_COL_WIDTH = 22;
 const VISIBLE_ROWS = 8;
 
 export interface ScoreboardProps {
@@ -42,6 +43,16 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
   let crossSum = 0;
   for (const v of totalsByPlayerId.values()) crossSum += v;
   const crossSumOk = crossSum === 0;
+
+  // Laufende Summe je Spieler nach jedem Spiel (aussetzende Spieler: Wert 0 → Summe unveraendert).
+  const runningByGame: Map<string, number>[] = [];
+  const running = new Map<string, number>();
+  for (const row of pointsByGame) {
+    for (const p of players) {
+      running.set(p.id, (running.get(p.id) ?? 0) + (row.pointsByPlayerId.get(p.id) ?? 0));
+    }
+    runningByGame.push(new Map(running));
+  }
 
   function colorForPoints(points: number): string | undefined {
     if (points > 0) return theme.colors.primary;
@@ -91,13 +102,13 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
 
         {/* Header */}
         <View style={{ flexDirection: 'row', paddingVertical: 6 }}>
-          <View style={{ width: 44 }} />
+          <View style={{ width: NUMBER_COL_WIDTH }} />
           {players.map((p) => (
             <View key={p.id} style={{ flex: 1 }}>
               <Text
                 variant="bodyMedium"
                 numberOfLines={1}
-                style={{ textAlign: 'center', fontWeight: '600' }}
+                style={{ textAlign: 'right', paddingRight: 4 }}
               >
                 {playerDisplayName(p)}
               </Text>
@@ -124,7 +135,7 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
                     : undefined,
               }}
             >
-              <View style={{ width: 44 }}>
+              <View style={{ width: NUMBER_COL_WIDTH, alignItems: 'flex-end' }}>
                 <Text
                   variant="bodySmall"
                   style={{
@@ -134,21 +145,41 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
                   }}
                 >
                   {idx + 1}
-                  {row.bockLevel === BockLevel.single ? ` ${t('sheet.bockSingleShort')}` : ''}
-                  {row.bockLevel === BockLevel.double ? ` ${t('sheet.bockDoubleShort')}` : ''}
                 </Text>
+                {row.bockLevel === BockLevel.single || row.bockLevel === BockLevel.double ? (
+                  <Text
+                    variant="labelSmall"
+                    style={{ textAlign: 'right', color: theme.colors.onSurfaceVariant }}
+                  >
+                    {row.bockLevel === BockLevel.single
+                      ? t('sheet.bockSingleShort')
+                      : t('sheet.bockDoubleShort')}
+                  </Text>
+                ) : null}
               </View>
               {players.map((p) => {
                 const isSittingOut = p.id === row.sittingOutPlayerId;
                 const points = row.pointsByPlayerId.get(p.id) ?? 0;
                 const isSolo = !isSittingOut && row.soloPlayerId === p.id;
                 const color = isSittingOut ? theme.colors.onSurfaceVariant : colorForPoints(points);
+                const runningTotal = runningByGame[idx]?.get(p.id) ?? 0;
                 return (
-                  <View key={p.id} style={{ flex: 1, alignItems: 'center' }}>
+                  <View
+                    key={p.id}
+                    style={{
+                      flex: 1,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'flex-end',
+                      gap: 4,
+                      paddingRight: 4,
+                    }}
+                  >
                     <Text
                       variant="bodyMedium"
                       style={{
-                        textAlign: 'center',
+                        minWidth: 34,
+                        textAlign: 'right',
                         fontVariant: ['tabular-nums'],
                         color,
                         ...(isSolo
@@ -165,6 +196,17 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
                     >
                       {isSittingOut ? '—' : formatPoints(points)}
                     </Text>
+                    <Text
+                      variant="bodySmall"
+                      style={{
+                        minWidth: 26,
+                        textAlign: 'right',
+                        fontVariant: ['tabular-nums'],
+                        color: theme.colors.onSurfaceVariant,
+                      }}
+                    >
+                      {formatPoints(runningTotal)}
+                    </Text>
                   </View>
                 );
               })}
@@ -178,7 +220,7 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
 
         {/* Totals */}
         <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}>
-          <View style={{ width: 44 }}>
+          <View style={{ width: NUMBER_COL_WIDTH }}>
             <Text variant="titleMedium" style={{ textAlign: 'right' }}>
               Σ
             </Text>
@@ -190,7 +232,8 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
                 <Text
                   variant="titleMedium"
                   style={{
-                    textAlign: 'center',
+                    textAlign: 'right',
+                    paddingRight: 4,
                     fontWeight: 'bold',
                     fontVariant: ['tabular-nums'],
                     color: colorForPoints(total),
