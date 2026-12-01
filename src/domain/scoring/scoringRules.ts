@@ -38,6 +38,28 @@ export const contraWon = flag({
   isBaseFlag: true,
 });
 
+export const reInTheDark = flag({
+  code: 'reInTheDark',
+  labelKey: 'scoringFlags.reInTheDark',
+  value: 1,
+  target: FlagTarget.winner,
+  group: FlagGroup.reParty,
+  description:
+    'Re wurde vor dem Ausspielen der ersten Karte angesagt (In the dark). ' +
+    'Nur zusammen mit der Re-Ansage; Punkt geht an die siegreiche Partei.',
+});
+
+export const contraInTheDark = flag({
+  code: 'contraInTheDark',
+  labelKey: 'scoringFlags.contraInTheDark',
+  value: 1,
+  target: FlagTarget.winner,
+  group: FlagGroup.contraParty,
+  description:
+    'Kontra wurde vor dem Ausspielen der ersten Karte angesagt (In the dark). ' +
+    'Nur zusammen mit der Kontra-Ansage; Punkt geht an die siegreiche Partei.',
+});
+
 export const reAnnounced = flag({
   code: 'reAnnounced',
   labelKey: 'scoringFlags.reAnnounced',
@@ -336,6 +358,8 @@ export const schwarz = flag({
 export const ALL_FLAGS: readonly ScoreFlag[] = [
   reWon,
   contraWon,
+  reInTheDark,
+  contraInTheDark,
   reAnnounced,
   reKarlchen,
   reKarlchenGefangen,
@@ -371,6 +395,16 @@ export const ALL_FLAGS: readonly ScoreFlag[] = [
   under30,
   schwarz,
 ];
+
+/**
+ * Flags, die nur zusammen mit einem anderen Flag Punkte bringen
+ * (Schluessel = abhaengiges Flag, Wert = benoetigtes Flag).
+ * "In the dark" gibt es nur, wenn auch die jeweilige Ansage gemacht wurde.
+ */
+export const FLAG_REQUIRES: ReadonlyMap<string, string> = new Map([
+  [reInTheDark.code, reAnnounced.code],
+  [contraInTheDark.code, contraAnnounced.code],
+]);
 
 const BY_CODE: ReadonlyMap<string, ScoreFlag> = new Map(ALL_FLAGS.map((f) => [f.code, f]));
 

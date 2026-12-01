@@ -4,7 +4,7 @@ import { FlagTarget, type ScoreFlag } from '@/domain/models/scoreFlag';
 import { BockLevel, bockLevelBonus } from '@/domain/scoring/bockLevel';
 import { BockStackingMode } from '@/domain/scoring/bockStackingMode';
 import { resolveBock } from '@/domain/scoring/bockResolver';
-import { contraWon, flagByCode, reWon } from '@/domain/scoring/scoringRules';
+import { contraWon, FLAG_REQUIRES, flagByCode, reWon } from '@/domain/scoring/scoringRules';
 
 /** Aufgeschluesseltes Punkte-Ergebnis eines einzelnen Spiels. */
 export interface GameScore {
@@ -64,15 +64,21 @@ export function crossSumGame(
 export function scoreFor(game: Game, bockLevel: BockLevel = BockLevel.none): GameScore {
   const activeFlags: ScoreFlag[] = [];
 
-  // Basis-Flag automatisch setzen.
-  activeFlags.push(game.winner === WinnerSide.re ? reWon : contraWon);
+  // Basis-Flag automatisch setzen. Beim Solo ist der Grundwert immer 1 —
+  // auch wenn der Solist verliert (kein "gegen die Alten"-Zusatzpunkt).
+  const contraBase = game.isSolo ? { ...contraWon, value: reWon.value } : contraWon;
+  activeFlags.push(game.winner === WinnerSide.re ? reWon : contraBase);
 
   // Vom Nutzer ausgewaehlte Flags einsammeln, Duplikate ignorieren.
   const seen = new Set<string>([activeFlags[0]!.code]);
+  const chosen = new Set<string>(game.flagCodes);
   for (const code of game.flagCodes) {
     if (!seen.has(code)) {
       seen.add(code);
       const flag = flagByCode(code);
+      // Abhaengige Flags (z. B. "In the dark") zaehlen nur mit ihrem Voraussetzungs-Flag.
+      const required = FLAG_REQUIRES.get(code);
+      if (required !== undefined && !chosen.has(required)) continue;
       if (flag !== null && !flag.isBaseFlag) {
         activeFlags.push(flag);
       }

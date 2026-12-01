@@ -150,6 +150,8 @@ export const de = {
   scoringFlags: {
     reWon: 'Re hat gewonnen',
     contraWon: 'Kontra hat gewonnen',
+    reInTheDark: 'In the dark',
+    contraInTheDark: 'In the dark',
     reAnnounced: 'Re angesagt',
     reKarlchen: 'Karlchen',
     reKarlchenGefangen: 'Karlchen gefangen',

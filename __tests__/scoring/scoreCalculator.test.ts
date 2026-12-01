@@ -220,7 +220,7 @@ describe('scoreFor', () => {
     expect(crossSumGame(score, { reCount: 1, contraCount: 3 })).toBe(0);
   });
 
-  test('Solo verloren: Solist -6, jeder Kontra +2 (Quersumme 0)', () => {
+  test('Solo verloren: Grundwert 1 wie beim Gewinn — Solist -3, jeder Kontra +1 (Quersumme 0)', () => {
     const game = createGame({
       rePlayerIds: ['p1'],
       contraPlayerIds: ['p2', 'p3', 'p4'],
@@ -229,9 +229,21 @@ describe('scoreFor', () => {
       isSolo: true,
     });
     const score = scoreFor(game);
-    expect(score.rePerPlayer).toBe(-6);
-    expect(score.contraPerPlayer).toBe(2);
+    expect(score.rePerPlayer).toBe(-3);
+    expect(score.contraPerPlayer).toBe(1);
     expect(crossSumGame(score, { reCount: 1, contraCount: 3 })).toBe(0);
+  });
+
+  test('Normales Spiel: Kontra gewinnt behaelt Grundwert 2 (gegen die Alten)', () => {
+    const game = createGame({
+      rePlayerIds: ['p1', 'p2'],
+      contraPlayerIds: ['p3', 'p4'],
+      winner: WinnerSide.contra,
+      flagCodes: [],
+    });
+    const score = scoreFor(game);
+    expect(score.contraPerPlayer).toBe(2);
+    expect(score.rePerPlayer).toBe(-2);
   });
 
   test('Solo gewonnen mit Unter 90: Solist +6, jeder Kontra -2', () => {

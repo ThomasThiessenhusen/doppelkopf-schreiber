@@ -30,7 +30,7 @@ import { BockLevel } from '@/domain/scoring/bockLevel';
 import { effectiveStackingMode, resolveBock } from '@/domain/scoring/bockResolver';
 import { BockStackingMode } from '@/domain/scoring/bockStackingMode';
 import { scoreFor } from '@/domain/scoring/scoreCalculator';
-import { selectableFlags } from '@/domain/scoring/scoringRules';
+import { FLAG_REQUIRES, selectableFlags } from '@/domain/scoring/scoringRules';
 import { usePlayerListStore } from '@/application/stores/playerListStore';
 import { useSettingsStore } from '@/application/stores/settingsStore';
 import { useSheetStore } from '@/application/stores/sheetStore';
@@ -228,6 +228,10 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
       const set = new Set(prev);
       for (const c of codes) set.delete(c);
       for (let i = 0; i < next; i++) set.add(codes[i]!);
+      // Ohne Ansage entfallen davon abhaengige Flags (z. B. "In the dark").
+      for (const [dependent, required] of FLAG_REQUIRES) {
+        if (!set.has(required)) set.delete(dependent);
+      }
       return set;
     });
   }

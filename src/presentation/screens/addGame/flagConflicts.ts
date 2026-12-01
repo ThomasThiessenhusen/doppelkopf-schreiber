@@ -17,6 +17,7 @@ import {
   reFuchsLetzterStich,
   reKarlchen,
   reKarlchenGefangen,
+  FLAG_REQUIRES,
   schwarz,
   under30,
   under60,
@@ -91,6 +92,8 @@ export function isFlagBlockedByConflict(
   f: ScoreFlag,
   selected: ReadonlySet<string>,
 ): boolean {
+  const required = FLAG_REQUIRES.get(f.code);
+  if (required !== undefined) return !selected.has(required);
   if (fuchsLetzterStichCodes.has(f.code)) {
     for (const c of karlchenCodes) {
       if (selected.has(c)) return true;

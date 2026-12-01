@@ -152,6 +152,8 @@ export const en: Resources = {
   scoringFlags: {
     reWon: 'Re won',
     contraWon: 'Kontra won',
+    reInTheDark: 'In the dark',
+    contraInTheDark: 'In the dark',
     reAnnounced: 'Re announced',
     reKarlchen: 'Karlchen',
     reKarlchenGefangen: 'Karlchen caught',
