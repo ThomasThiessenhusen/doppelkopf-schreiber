@@ -433,16 +433,14 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
         style={{
           flexDirection: 'row',
           flexWrap: 'wrap',
-          justifyContent: 'center',
+          justifyContent: 'flex-start',
           alignItems: 'center',
-          gap: 12,
+          gap: 8,
         }}
       >
-        {/* Ein Button, der zwischen den Gewinnern umschaltet. */}
-        <Button
-          mode="contained-tonal"
-          compact
-          icon="swap-horizontal"
+        {/* Ein Chip, der zwischen den Gewinnern umschaltet. */}
+        <Chip
+          showSelectedCheck={false}
           onPress={() => setWinner(winner === WinnerSide.re ? WinnerSide.contra : WinnerSide.re)}
         >
           {winner === WinnerSide.contra
@@ -450,7 +448,7 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
             : isSolo
               ? t('addGame.winnerSoloRe')
               : t('addGame.winnerRe')}
-        </Button>
+        </Chip>
         <Chip selected={levelCount() > 0} showSelectedCheck={false} onPress={() => cycleLevel()}>
           {buildLevelChipLabel(levelCount())}
         </Chip>
