@@ -192,8 +192,10 @@ export const de = {
   addGame: {
     loading: 'Lädt …',
     errorPrefix: 'Fehler',
-    bockBannerSingle: 'Dieses Spiel ist Bock — Sieger erhält +2 zusätzlich',
-    bockBannerDouble: 'Dieses Spiel ist Doppelbock — Sieger erhält +4 zusätzlich',
+    triggersBock: 'Löst Bock aus',
+    triggersNoBock: 'Kein neuer Bock',
+    bockNone: 'Kein Bock',
+    bockActive: 'Bock +{{bonus}}',
     winnerSoloRe: 'Solist gewinnt',
     winnerRe: 'Re gewinnt',
     winnerKontra: 'Kontra gewinnt',
@@ -219,6 +221,7 @@ export const de = {
     manualBockHint: 'Löst eine neue Bockrunde ab dem nächsten Spiel aus.',
     submitNew: 'Spiel speichern',
     submitEdit: 'Änderungen speichern',
+    deleteGame: 'Spiel löschen',
     flags: {
       fuchsCaught: 'Fuchs gefangen',
       doppelkopf: 'Doppelkopf',

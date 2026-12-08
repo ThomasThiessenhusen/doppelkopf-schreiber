@@ -9,7 +9,9 @@ import {
   Button,
   Card,
   Chip,
+  Dialog,
   Icon,
+  Portal,
   SegmentedButtons,
   Switch,
   Text,
@@ -26,8 +28,8 @@ import {
 } from '@/domain/models/gameSheet';
 import { FlagGroup, type ScoreFlag, FlagTarget } from '@/domain/models/scoreFlag';
 import { appSettingsFallback } from '@/domain/models/appSettings';
-import { BockLevel } from '@/domain/scoring/bockLevel';
-import { effectiveStackingMode, resolveBock } from '@/domain/scoring/bockResolver';
+import { BockLevel, bockLevelBonus } from '@/domain/scoring/bockLevel';
+import { effectiveStackingMode, isTrigger, resolveBock } from '@/domain/scoring/bockResolver';
 import { BockStackingMode } from '@/domain/scoring/bockStackingMode';
 import { scoreFor } from '@/domain/scoring/scoreCalculator';
 import { FLAG_REQUIRES, selectableFlags } from '@/domain/scoring/scoringRules';
@@ -108,6 +110,8 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
   const theme = useTheme();
   const addGame = useSheetStore((s) => s.addGame);
   const updateGame = useSheetStore((s) => s.updateGame);
+  const deleteGame = useSheetStore((s) => s.deleteGame);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const settingsState = useSettingsStore((s) => s.state);
   const loadSettings = useSettingsStore((s) => s.load);
@@ -183,6 +187,21 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
     const targetId = existing?.id ?? previewGame.id;
     return { currentBockLevel: levels.get(targetId) ?? BockLevel.none };
   }, [sheet, existing, isSolo, winner, selectedFlags, triggersManualBock, mode]);
+
+  const triggersBock = useMemo(
+    () =>
+      isTrigger(
+        createGame({
+          rePlayerIds: isSolo ? ['re1'] : ['re1', 're2'],
+          contraPlayerIds: isSolo ? ['c1', 'c2', 'c3'] : ['c1', 'c2'],
+          winner,
+          flagCodes: [...selectedFlags],
+          isSolo,
+          triggersManualBock,
+        }),
+      ),
+    [isSolo, winner, selectedFlags, triggersManualBock],
+  );
 
   const preview = useMemo(() => {
     return scoreFor(
@@ -345,25 +364,6 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
-      {currentBockLevel !== BockLevel.none && (
-        <Card mode="contained" style={{ backgroundColor: theme.colors.tertiaryContainer }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }}>
-            <Icon source="fire" size={20} color={theme.colors.onTertiaryContainer} />
-            <Text
-              style={{
-                color: theme.colors.onTertiaryContainer,
-                fontWeight: '600',
-                flex: 1,
-              }}
-            >
-              {currentBockLevel === BockLevel.double
-                ? t('addGame.bockBannerDouble')
-                : t('addGame.bockBannerSingle')}
-            </Text>
-          </View>
-        </Card>
-      )}
-
       <TeamPicker
         players={players}
         sittingOutPlayerId={sittingOutId}
@@ -397,9 +397,29 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
         ]}
       />
 
-      <View style={{ alignSelf: 'center' }}>
+      <View
+        style={{ flexDirection: 'row', alignSelf: 'center', alignItems: 'center', gap: 12 }}
+      >
         <Chip selected={levelCount() > 0} showSelectedCheck={false} onPress={() => cycleLevel()}>
           {buildLevelChipLabel(levelCount())}
+        </Chip>
+        {/* Nur Anzeige (kein onPress): Bock-Niveau dieses Spiels, automatisch berechnet. */}
+        <Chip
+          mode={currentBockLevel === BockLevel.none ? 'outlined' : 'flat'}
+          style={
+            currentBockLevel === BockLevel.none
+              ? undefined
+              : { backgroundColor: theme.colors.tertiaryContainer }
+          }
+          textStyle={
+            currentBockLevel === BockLevel.none
+              ? { color: theme.colors.onSurfaceVariant }
+              : { color: theme.colors.onTertiaryContainer, fontWeight: '600' }
+          }
+        >
+          {currentBockLevel === BockLevel.none
+            ? t('addGame.bockNone')
+            : t('addGame.bockActive', { bonus: bockLevelBonus(currentBockLevel) })}
         </Chip>
       </View>
 
@@ -499,22 +519,70 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
       </Card>
 
       {mode !== BockStackingMode.off && (
-        <Card mode="contained">
-          <View style={{ flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }}>
-            <View style={{ flex: 1 }}>
-              <Text variant="bodyMedium" style={{ fontWeight: '600' }}>
-                {t('addGame.manualBockTitle')}
-              </Text>
-              <Text variant="bodySmall">{t('addGame.manualBockHint')}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          {/* Nur Anzeige (kein onPress): loest dieses Spiel eine neue Bockrunde aus? */}
+          <Chip
+            mode={triggersBock ? 'flat' : 'outlined'}
+            style={triggersBock ? { backgroundColor: theme.colors.tertiaryContainer } : undefined}
+            textStyle={
+              triggersBock
+                ? { color: theme.colors.onTertiaryContainer, fontWeight: '600' }
+                : { color: theme.colors.onSurfaceVariant }
+            }
+          >
+            {triggersBock ? t('addGame.triggersBock') : t('addGame.triggersNoBock')}
+          </Chip>
+          <Card mode="contained" style={{ flex: 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }}>
+              <View style={{ flex: 1 }}>
+                <Text variant="bodyMedium" style={{ fontWeight: '600' }}>
+                  {t('addGame.manualBockTitle')}
+                </Text>
+                <Text variant="bodySmall">{t('addGame.manualBockHint')}</Text>
+              </View>
+              <Switch value={triggersManualBock} onValueChange={setTriggersManualBock} />
             </View>
-            <Switch value={triggersManualBock} onValueChange={setTriggersManualBock} />
-          </View>
-        </Card>
+          </Card>
+        </View>
       )}
 
       <Button mode="contained" icon="check" disabled={!canSubmit} onPress={() => void submit()}>
         {existing === null ? t('addGame.submitNew') : t('addGame.submitEdit')}
       </Button>
+
+      {existing !== null && (
+        <Button
+          mode="outlined"
+          icon="delete-outline"
+          textColor={theme.colors.error}
+          onPress={() => setDeleteOpen(true)}
+        >
+          {t('addGame.deleteGame')}
+        </Button>
+      )}
+
+      <Portal>
+        <Dialog visible={deleteOpen} onDismiss={() => setDeleteOpen(false)}>
+          <Dialog.Title>{t('sheet.deleteGameTitle')}</Dialog.Title>
+          <Dialog.Actions>
+            <Button onPress={() => setDeleteOpen(false)}>{t('common.cancel')}</Button>
+            <Button
+              mode="contained-tonal"
+              onPress={() => {
+                setDeleteOpen(false);
+                if (existing !== null) {
+                  void (async () => {
+                    await deleteGame(existing.id);
+                    navigation.goBack();
+                  })();
+                }
+              }}
+            >
+              {t('common.delete')}
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
+      </Portal>
     </ScrollView>
   );
 }

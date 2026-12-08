@@ -194,8 +194,10 @@ export const en: Resources = {
   addGame: {
     loading: 'Loading …',
     errorPrefix: 'Error',
-    bockBannerSingle: 'This game is Bock — winner gets +2 extra',
-    bockBannerDouble: 'This game is Doppelbock — winner gets +4 extra',
+    triggersBock: 'Triggers Bock',
+    triggersNoBock: 'No new Bock',
+    bockNone: 'No Bock',
+    bockActive: 'Bock +{{bonus}}',
     winnerSoloRe: 'Solist wins',
     winnerRe: 'Re wins',
     winnerKontra: 'Kontra wins',
@@ -221,6 +223,7 @@ export const en: Resources = {
     manualBockHint: 'Triggers a new Bock round starting from the next game.',
     submitNew: 'Save game',
     submitEdit: 'Save changes',
+    deleteGame: 'Delete game',
     flags: {
       fuchsCaught: 'Fuchs caught',
       doppelkopf: 'Doppelkopf',
