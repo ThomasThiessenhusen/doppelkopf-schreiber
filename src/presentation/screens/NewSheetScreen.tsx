@@ -25,6 +25,7 @@ import { GroupType, groupTypeLabelKey } from '@/domain/models/groupType';
 import type { SheetGroup } from '@/domain/models/sheetGroup';
 import { BockStackingMode } from '@/domain/scoring/bockStackingMode';
 import { overrideFor, type SpecialPointKind } from '@/domain/scoring/specialPoints';
+import { OptionSelect } from '@/presentation/widgets/OptionSelect';
 import { SpecialPointsSwitches } from '@/presentation/widgets/SpecialPointsSwitches';
 import { usePlayerListStore } from '@/application/stores/playerListStore';
 import { useSettingsStore } from '@/application/stores/settingsStore';
@@ -195,10 +196,10 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
 
       <View style={{ gap: 8 }}>
         <Text variant="titleMedium">{t('newSheet.playerCountSection')}</Text>
-        <SegmentedButtons
-          value={String(playerCount)}
-          onValueChange={(v) => onPlayerCountChanged(v === '5' ? 5 : 4)}
-          buttons={[
+        <OptionSelect<'4' | '5'>
+          value={playerCount === 5 ? '5' : '4'}
+          onChange={(v) => onPlayerCountChanged(v === '5' ? 5 : 4)}
+          options={[
             { value: '4', label: t('newSheet.playerCount4') },
             { value: '5', label: t('newSheet.playerCount5') },
           ]}
@@ -210,10 +211,10 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
         <Text variant="bodySmall">
           {t('newSheet.stackingHint')}
         </Text>
-        <SegmentedButtons
+        <OptionSelect<BockStackingMode>
           value={selectedMode}
-          onValueChange={(v) => setStackingOverride(v as BockStackingMode)}
-          buttons={[
+          onChange={(v) => setStackingOverride(v)}
+          options={[
             { value: BockStackingMode.sequential, label: t('newSheet.stackingSequential') },
             { value: BockStackingMode.doppelbock, label: t('newSheet.stackingDoppelbock') },
             { value: BockStackingMode.off, label: t('newSheet.stackingOff') },

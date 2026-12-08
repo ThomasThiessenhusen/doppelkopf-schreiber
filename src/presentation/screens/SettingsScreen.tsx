@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Platform, ScrollView, View } from 'react-native';
-import { ActivityIndicator, Button, SegmentedButtons, Text } from 'react-native-paper';
+import { ActivityIndicator, Button, Text } from 'react-native-paper';
 
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -18,6 +18,7 @@ import { applyLanguage } from '@/presentation/i18n';
 import { storageModeKey } from '@/presentation/i18n/storageModeKey';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
 import { useStorageMode } from '@/presentation/hooks/useStorageMode';
+import { OptionSelect } from '@/presentation/widgets/OptionSelect';
 import { SpecialPointsSwitches } from '@/presentation/widgets/SpecialPointsSwitches';
 
 export function SettingsScreen() {
@@ -62,12 +63,12 @@ export function SettingsScreen() {
       <View style={{ gap: 12 }}>
         <Text variant="titleMedium">{t('settings.stackingTitle')}</Text>
         <Text variant="bodySmall">{t('settings.stackingHint')}</Text>
-        <SegmentedButtons
+        <OptionSelect<BockStackingMode>
           value={state.value.defaultStackingMode}
-          onValueChange={(v) => {
-            void setDefaultStackingMode(v as BockStackingMode);
+          onChange={(v) => {
+            void setDefaultStackingMode(v);
           }}
-          buttons={[
+          options={[
             { value: BockStackingMode.sequential, label: t('settings.stackingSequential') },
             { value: BockStackingMode.doppelbock, label: t('settings.stackingDoppelbock') },
             { value: BockStackingMode.off, label: t('settings.stackingOff') },
@@ -88,12 +89,12 @@ export function SettingsScreen() {
 
       <View style={{ gap: 12 }}>
         <Text variant="titleMedium">{t('settings.languageTitle')}</Text>
-        <SegmentedButtons
+        <OptionSelect<LanguagePreference>
           value={state.value.language}
-          onValueChange={(v) => {
-            void onLanguageChange(v as LanguagePreference);
+          onChange={(v) => {
+            void onLanguageChange(v);
           }}
-          buttons={[
+          options={[
             { value: 'system', label: t('settings.languageSystem') },
             { value: 'de', label: t('settings.languageDe') },
             { value: 'en', label: t('settings.languageEn') },
