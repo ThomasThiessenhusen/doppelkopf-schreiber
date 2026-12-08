@@ -13,7 +13,6 @@ import {
   Icon,
   Portal,
   SegmentedButtons,
-  Switch,
   Text,
   useTheme,
 } from 'react-native-paper';
@@ -386,6 +385,17 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
     }
   }
 
+  /** Gemeinsame Optik der Bock-Chips: aktiv = farbig hinterlegt, sonst umrandet und grau. */
+  function bockChipProps(active: boolean) {
+    return {
+      mode: active ? ('flat' as const) : ('outlined' as const),
+      style: active ? { backgroundColor: theme.colors.tertiaryContainer } : undefined,
+      textStyle: active
+        ? { color: theme.colors.onTertiaryContainer, fontWeight: '600' as const }
+        : { color: theme.colors.onSurfaceVariant },
+    };
+  }
+
   return (
     <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
       <TeamPicker
@@ -505,29 +515,20 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
       </Card>
 
       {mode !== BockStackingMode.off && (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
           {/* Nur Anzeige (kein onPress): loest dieses Spiel eine neue Bockrunde aus? */}
-          <Chip
-            mode={triggersBock ? 'flat' : 'outlined'}
-            style={triggersBock ? { backgroundColor: theme.colors.tertiaryContainer } : undefined}
-            textStyle={
-              triggersBock
-                ? { color: theme.colors.onTertiaryContainer, fontWeight: '600' }
-                : { color: theme.colors.onSurfaceVariant }
-            }
-          >
+          <Chip {...bockChipProps(triggersBock)}>
             {triggersBock ? t('addGame.triggersBock') : t('addGame.triggersNoBock')}
           </Chip>
-          <Card mode="contained" style={{ flex: 1 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12 }}>
-              <View style={{ flex: 1 }}>
-                <Text variant="bodyMedium" style={{ fontWeight: '600' }}>
-                  {t('addGame.manualBockTitle')}
-                </Text>
-              </View>
-              <Switch value={triggersManualBock} onValueChange={setTriggersManualBock} />
-            </View>
-          </Card>
+          {/* Schaltet "Bockrunde erzwingen" an/aus; Haken = an. */}
+          <Chip
+            {...bockChipProps(triggersManualBock)}
+            selected={triggersManualBock}
+            showSelectedCheck
+            onPress={() => setTriggersManualBock(!triggersManualBock)}
+          >
+            {t('addGame.manualBockTitle')}
+          </Chip>
         </View>
       )}
 
