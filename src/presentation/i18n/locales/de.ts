@@ -31,6 +31,18 @@ export const de = {
     players: 'Spieler',
     settings: 'Einstellungen',
   },
+  specialPoints: {
+    title: 'Sonderpunkte',
+    hint: 'Nicht aktivierte Sonderpunkte werden bei der Spielerfassung ausgeblendet.',
+    lockedHint: 'Bereits im Bogen verwendet',
+    inTheDark: 'In the dark',
+    doppelkopf: 'Doppelkopf',
+    fuchsGefangen: 'Fuchs gefangen',
+    fuchsLetzterStich: 'Fuchs letzter Stich',
+    karlchen: 'Karlchen',
+    karlchenGefangen: 'Karlchen gefangen',
+    dulleGefangen: 'Dulle gefangen',
+  },
   settings: {
     stackingTitle: 'Standard-Bockrunden-Modus',
     stackingHint:
@@ -295,6 +307,7 @@ export const de = {
     playedAtTimeLabel: 'Uhrzeit (HH:MM)',
     playedAtInvalid: 'Bitte ein gültiges Datum (TT.MM.JJJJ) und eine gültige Uhrzeit (HH:MM) eingeben.',
     menuStacking: 'Bockrunden-Modus...',
+    menuSpecialPoints: 'Sonderpunkte...',
     menuGroup: 'Gruppe zuordnen...',
     menuSubstitutions: 'Vertretungen...',
     substitutionsTitle: 'Vertretungen',

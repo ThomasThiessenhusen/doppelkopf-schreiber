@@ -42,6 +42,7 @@ function sheet(
     rounds: [],
     dirty: false,
     stackingModeOverride: null,
+    specialPointsOverride: null,
     groupId: null,
     substitutions: [],
   };

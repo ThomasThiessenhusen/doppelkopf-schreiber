@@ -18,6 +18,7 @@ import { applyLanguage } from '@/presentation/i18n';
 import { storageModeKey } from '@/presentation/i18n/storageModeKey';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
 import { useStorageMode } from '@/presentation/hooks/useStorageMode';
+import { SpecialPointsSwitches } from '@/presentation/widgets/SpecialPointsSwitches';
 
 export function SettingsScreen() {
   const { t } = useTranslation();
@@ -26,6 +27,7 @@ export function SettingsScreen() {
   const load = useSettingsStore((s) => s.load);
   const setDefaultStackingMode = useSettingsStore((s) => s.setDefaultStackingMode);
   const setLanguage = useSettingsStore((s) => s.setLanguage);
+  const setDisabledSpecialPoints = useSettingsStore((s) => s.setDisabledSpecialPoints);
   const storageMode = useStorageMode();
 
   useEffect(() => {
@@ -70,6 +72,17 @@ export function SettingsScreen() {
             { value: BockStackingMode.doppelbock, label: t('settings.stackingDoppelbock') },
             { value: BockStackingMode.off, label: t('settings.stackingOff') },
           ]}
+        />
+      </View>
+
+      <View style={{ gap: 12 }}>
+        <Text variant="titleMedium">{t('specialPoints.title')}</Text>
+        <Text variant="bodySmall">{t('specialPoints.hint')}</Text>
+        <SpecialPointsSwitches
+          disabled={state.value.disabledSpecialPoints}
+          onChange={(next) => {
+            void setDisabledSpecialPoints(next);
+          }}
         />
       </View>
 

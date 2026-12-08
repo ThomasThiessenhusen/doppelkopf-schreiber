@@ -26,6 +26,7 @@ import {
   under60,
   under90,
 } from '@/domain/scoring/scoringRules';
+import { SPECIAL_POINT_KINDS, type SpecialPointKind } from '@/domain/scoring/specialPoints';
 
 /**
  * Klick-Counter, der durch Stufen 0..N zykliert und mit einem zweiten Counter
@@ -131,4 +132,11 @@ export function announcementLabel(
     default:
       return { key: 'addGame.announcementChip.schwarz', count: cumulative };
   }
+}
+
+/** Sichtbare Sonderpunkt-Sorten der Erfassung, in verbindlicher Reihenfolge. */
+export function visibleSpecialPointKinds(
+  enabled: ReadonlySet<SpecialPointKind>,
+): readonly SpecialPointKind[] {
+  return SPECIAL_POINT_KINDS.filter((k) => enabled.has(k));
 }

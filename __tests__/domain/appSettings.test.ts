@@ -15,6 +15,7 @@ describe('AppSettings', () => {
     const settings: AppSettings = {
       defaultStackingMode: BockStackingMode.doppelbock,
       language: 'system',
+      disabledSpecialPoints: [],
     };
     const restored = appSettingsFromJson(appSettingsToJson(settings));
     expect(restored.defaultStackingMode).toBe(BockStackingMode.doppelbock);
@@ -23,6 +24,7 @@ describe('AppSettings', () => {
   test('JSON-Roundtrip erhaelt defaultStackingMode off (ohne Bock)', () => {
     const settings: AppSettings = {
       defaultStackingMode: BockStackingMode.off,
+      disabledSpecialPoints: [],
       language: 'system',
     };
     const restored = appSettingsFromJson(appSettingsToJson(settings));
@@ -34,12 +36,25 @@ describe('AppSettings', () => {
     expect(settings.defaultStackingMode).toBe(BockStackingMode.sequential);
   });
 
+  test('disabledSpecialPoints: Default leer, Roundtrip, fehlendes Feld -> leer', () => {
+    expect(appSettingsFallback.disabledSpecialPoints).toEqual([]);
+    expect(appSettingsFromJson({}).disabledSpecialPoints).toEqual([]);
+    const settings: AppSettings = {
+      ...appSettingsFallback,
+      disabledSpecialPoints: ['inTheDark', 'dulleGefangen'],
+    };
+    expect(
+      appSettingsFromJson(appSettingsToJson(settings)).disabledSpecialPoints,
+    ).toEqual(['inTheDark', 'dulleGefangen']);
+  });
+
   test('Default-Sprache ist system', () => {
     expect(appSettingsFallback.language).toBe('system');
   });
 
   test('JSON-Roundtrip erhaelt language', () => {
     const settings: AppSettings = {
+      disabledSpecialPoints: [],
       defaultStackingMode: BockStackingMode.sequential,
       language: 'en',
     };

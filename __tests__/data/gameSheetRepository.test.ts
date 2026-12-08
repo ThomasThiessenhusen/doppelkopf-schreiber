@@ -14,6 +14,7 @@ describe('gameSheetRepository.loadAll', () => {
       rounds: [],
       dirty: false,
       stackingModeOverride: null,
+      specialPointsOverride: null,
       groupId: null,
     });
     // Korruptes Sheet: 3 playerIds (verstoesst gegen Length-Check)
@@ -26,6 +27,7 @@ describe('gameSheetRepository.loadAll', () => {
       rounds: [],
       dirty: false,
       stackingModeOverride: null,
+      specialPointsOverride: null,
       groupId: null,
     });
     const repo = createLocalGameSheetRepository(storage);
@@ -46,6 +48,7 @@ describe('gameSheetRepository.loadAll Sortierung', () => {
       rounds: [],
       dirty: false,
       stackingModeOverride: null,
+      specialPointsOverride: null,
       groupId: null,
     };
   }

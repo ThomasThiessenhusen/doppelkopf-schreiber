@@ -224,6 +224,7 @@ describe('gameSheet JSON', () => {
       rounds: [],
       dirty: false,
       stackingModeOverride: null,
+      specialPointsOverride: null,
       groupId: null,
     };
     const sheet = gameSheetFromJson(legacy);
@@ -253,6 +254,34 @@ describe('gameSheet JSON', () => {
     const sheet = createGameSheet({ players: players4 });
     const restored = gameSheetFromJson(gameSheetToJson(sheet));
     expect(restored.stackingModeOverride).toBeNull();
+  });
+
+  test('copyGameSheet specialPointsOverride: setzen, behalten, loeschen', () => {
+    let sheet = createGameSheet({ players: players4 });
+    expect(sheet.specialPointsOverride).toBeNull();
+    sheet = copyGameSheet(sheet, { specialPointsOverride: ['karlchen'] });
+    expect(sheet.specialPointsOverride).toEqual(['karlchen']);
+    sheet = copyGameSheet(sheet, { title: 'x' });
+    expect(sheet.specialPointsOverride).toEqual(['karlchen']);
+    sheet = copyGameSheet(sheet, { specialPointsOverride: null });
+    expect(sheet.specialPointsOverride).toBeNull();
+  });
+
+  test('specialPointsOverride JSON-Roundtrip; fehlendes Feld ist null, [] bleibt []', () => {
+    const sheet = copyGameSheet(createGameSheet({ players: players4 }), {
+      specialPointsOverride: ['dulleGefangen', 'karlchen'],
+    });
+    expect(gameSheetFromJson(gameSheetToJson(sheet)).specialPointsOverride).toEqual([
+      'karlchen',
+      'dulleGefangen',
+    ]);
+    const json = gameSheetToJson(createGameSheet({ players: players4 }));
+    delete json['specialPointsOverride'];
+    expect(gameSheetFromJson(json).specialPointsOverride).toBeNull();
+    const empty = copyGameSheet(createGameSheet({ players: players4 }), {
+      specialPointsOverride: [],
+    });
+    expect(gameSheetFromJson(gameSheetToJson(empty)).specialPointsOverride).toEqual([]);
   });
 
   test('groupId JSON-Roundtrip', () => {

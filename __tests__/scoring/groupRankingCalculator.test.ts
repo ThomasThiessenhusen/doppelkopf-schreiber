@@ -36,6 +36,7 @@ function sheetWith(opts: {
     rounds: opts.games.length === 0 ? [] : [round],
     dirty: false,
     stackingModeOverride: null,
+    specialPointsOverride: null,
     groupId: null,
     substitutions: opts.substitutions ?? [],
   };

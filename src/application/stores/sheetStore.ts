@@ -10,6 +10,7 @@ import {
 } from '@/domain/models/gameSheet';
 import { isValidSubstitutionList, type Substitution } from '@/domain/models/substitution';
 import type { BockStackingMode } from '@/domain/scoring/bockStackingMode';
+import type { SpecialPointKind } from '@/domain/scoring/specialPoints';
 import {
   asyncData,
   asyncError,
@@ -28,6 +29,7 @@ export interface SheetStoreState {
   renameSheet: (title: string | null) => Promise<void>;
   setPlayedAt: (playedAt: Date) => Promise<void>;
   setStackingModeOverride: (mode: BockStackingMode | null) => Promise<void>;
+  setSpecialPointsOverride: (kinds: readonly SpecialPointKind[] | null) => Promise<void>;
   setGroup: (groupId: string | null) => Promise<void>;
   /** Wirft, wenn die Liste fuer diesen Bogen ungueltig ist. */
   setSubstitutions: (subs: readonly Substitution[]) => Promise<void>;
@@ -99,6 +101,14 @@ export const useSheetStore = create<SheetStoreState>((set, get) => ({
     const cur = get().state;
     if (cur.status !== 'data') return;
     const next = copyGameSheet(cur.value, { stackingModeOverride: mode });
+    set({ state: asyncData(next) });
+    await persist(next);
+  },
+
+  async setSpecialPointsOverride(kinds) {
+    const cur = get().state;
+    if (cur.status !== 'data') return;
+    const next = copyGameSheet(cur.value, { specialPointsOverride: kinds });
     set({ state: asyncData(next) });
     await persist(next);
   },

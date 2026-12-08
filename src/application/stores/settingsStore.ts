@@ -6,6 +6,7 @@ import {
   type LanguagePreference,
 } from '@/domain/models/appSettings';
 import type { BockStackingMode } from '@/domain/scoring/bockStackingMode';
+import type { SpecialPointKind } from '@/domain/scoring/specialPoints';
 import {
   asyncData,
   asyncError,
@@ -19,6 +20,7 @@ export interface SettingsStoreState {
   load: () => Promise<void>;
   setDefaultStackingMode: (mode: BockStackingMode) => Promise<void>;
   setLanguage: (language: LanguagePreference) => Promise<void>;
+  setDisabledSpecialPoints: (kinds: readonly SpecialPointKind[]) => Promise<void>;
 }
 
 export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
@@ -38,6 +40,14 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     const cur = get().state;
     const current = cur.status === 'data' ? cur.value : appSettingsFallback;
     const next: AppSettings = { ...current, defaultStackingMode: mode };
+    set({ state: asyncData(next) });
+    await repositories.settings().save(next);
+  },
+
+  async setDisabledSpecialPoints(kinds) {
+    const cur = get().state;
+    const current = cur.status === 'data' ? cur.value : appSettingsFallback;
+    const next: AppSettings = { ...current, disabledSpecialPoints: kinds };
     set({ state: asyncData(next) });
     await repositories.settings().save(next);
   },
