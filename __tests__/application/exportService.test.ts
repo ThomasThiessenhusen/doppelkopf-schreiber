@@ -44,6 +44,7 @@ function s(
     rounds: [],
     dirty: false,
     stackingModeOverride: null,
+    specialPointsOverride: null,
     groupId,
     substitutions: [],
   };
@@ -157,6 +158,7 @@ describe('exportBackup', () => {
     await repositories.settings().save({
       defaultStackingMode: BockStackingMode.doppelbock,
       language: 'de',
+      disabledSpecialPoints: [],
     });
 
     const file = await exportBackup();
@@ -167,6 +169,7 @@ describe('exportBackup', () => {
     expect(file.envelope.payload.sheets.map((s) => s.id)).toEqual(['sh-1']);
     expect(file.envelope.payload.settings).toEqual({
       defaultStackingMode: BockStackingMode.doppelbock,
+      disabledSpecialPoints: [],
       language: 'de',
     });
   });

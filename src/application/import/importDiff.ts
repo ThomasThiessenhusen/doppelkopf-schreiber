@@ -222,5 +222,10 @@ function suggestForRecord(
 }
 
 function settingsEqual(a: AppSettings, b: AppSettings): boolean {
-  return a.defaultStackingMode === b.defaultStackingMode && a.language === b.language;
+  return (
+    a.defaultStackingMode === b.defaultStackingMode &&
+    a.language === b.language &&
+    a.disabledSpecialPoints.length === b.disabledSpecialPoints.length &&
+    a.disabledSpecialPoints.every((k, i) => k === b.disabledSpecialPoints[i])
+  );
 }

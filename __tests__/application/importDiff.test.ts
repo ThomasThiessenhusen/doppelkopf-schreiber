@@ -30,6 +30,7 @@ function s(
     rounds: [],
     dirty: false,
     stackingModeOverride: null,
+    specialPointsOverride: null,
     groupId,
     substitutions: [],
   };
@@ -273,6 +274,13 @@ describe('buildImportPlan — settings (backup only)', () => {
     const plan = buildImportPlan(
       envelope('backup', [], [], [], { ...appSettingsFallback, language: 'de' }),
       { ...emptyLocal, settings: { ...appSettingsFallback, language: 'en' } },
+    );
+    expect(plan.settings?.suggested).toBe('replace');
+  });
+  test('backup mit anderen disabledSpecialPoints → replace suggested', () => {
+    const plan = buildImportPlan(
+      envelope('backup', [], [], [], { ...appSettingsFallback, disabledSpecialPoints: ['karlchen'] }),
+      { ...emptyLocal, settings: appSettingsFallback },
     );
     expect(plan.settings?.suggested).toBe('replace');
   });

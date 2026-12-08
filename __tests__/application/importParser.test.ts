@@ -28,6 +28,7 @@ function validSheetEnvelope() {
           rounds: [],
           dirty: false,
           stackingModeOverride: null,
+          specialPointsOverride: null,
           groupId: null,
         },
       ],

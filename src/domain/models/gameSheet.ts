@@ -17,6 +17,11 @@ import {
   bockStackingModeFromJson,
   bockStackingModeToJson,
 } from '@/domain/scoring/bockStackingMode';
+import {
+  type SpecialPointKind,
+  specialPointsFromJson,
+  specialPointsToJson,
+} from '@/domain/scoring/specialPoints';
 
 /**
  * Ein Spielbogen — die Top-Level-Datenstruktur.
@@ -36,6 +41,8 @@ export interface GameSheet {
   readonly rounds: readonly Round[];
   readonly dirty: boolean;
   readonly stackingModeOverride: BockStackingMode | null;
+  /** Deaktivierte Sonderpunkt-Sorten dieses Bogens; `null` = App-Standard folgen. */
+  readonly specialPointsOverride: readonly SpecialPointKind[] | null;
   readonly groupId: string | null;
   /** Vertretungen Gast -> Stammspieler fuer die Gruppen-Rangliste. */
   readonly substitutions: readonly Substitution[];
@@ -64,6 +71,7 @@ export function createGameSheet(input: CreateGameSheetInput): GameSheet {
     rounds: [],
     dirty: true,
     stackingModeOverride: null,
+    specialPointsOverride: null,
     groupId: input.groupId ?? null,
     substitutions: [],
   };
@@ -138,6 +146,7 @@ export interface GameSheetPatch {
   updatedAt?: Date;
   dirty?: boolean;
   stackingModeOverride?: BockStackingMode | null;
+  specialPointsOverride?: readonly SpecialPointKind[] | null;
   groupId?: string | null;
   substitutions?: readonly Substitution[];
 }
@@ -156,6 +165,10 @@ export function copyGameSheet(sheet: GameSheet, patch: GameSheetPatch): GameShee
       'stackingModeOverride' in patch
         ? (patch.stackingModeOverride ?? null)
         : sheet.stackingModeOverride,
+    specialPointsOverride:
+      'specialPointsOverride' in patch
+        ? (patch.specialPointsOverride ?? null)
+        : sheet.specialPointsOverride,
     groupId: 'groupId' in patch ? (patch.groupId ?? null) : sheet.groupId,
     substitutions: patch.substitutions ?? sheet.substitutions,
   };
@@ -211,6 +224,10 @@ export function gameSheetToJson(sheet: GameSheet): Record<string, unknown> {
     dirty: sheet.dirty,
     stackingModeOverride:
       sheet.stackingModeOverride === null ? null : bockStackingModeToJson(sheet.stackingModeOverride),
+    specialPointsOverride:
+      sheet.specialPointsOverride === null
+        ? null
+        : specialPointsToJson(sheet.specialPointsOverride),
     groupId: sheet.groupId,
     substitutions: sheet.substitutions.map(substitutionToJson),
   };
@@ -251,6 +268,9 @@ export function gameSheetFromJson(json: Record<string, unknown>): GameSheet {
     dirty: json['dirty'] === true,
     stackingModeOverride:
       typeof rawStacking === 'string' ? bockStackingModeFromJson(rawStacking) : null,
+    specialPointsOverride: Array.isArray(json['specialPointsOverride'])
+      ? specialPointsFromJson(json['specialPointsOverride'])
+      : null,
     groupId: typeof json['groupId'] === 'string' ? (json['groupId'] as string) : null,
     substitutions: substitutionsFromJson(json['substitutions']),
   };

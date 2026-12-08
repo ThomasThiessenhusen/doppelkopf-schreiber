@@ -33,6 +33,18 @@ export const en: Resources = {
     players: 'Players',
     settings: 'Settings',
   },
+  specialPoints: {
+    title: 'Special points',
+    hint: 'Special points that are off are hidden when entering a game.',
+    lockedHint: 'Already used in this sheet',
+    inTheDark: 'In the dark',
+    doppelkopf: 'Doppelkopf',
+    fuchsGefangen: 'Fox caught',
+    fuchsLetzterStich: 'Fox in last trick',
+    karlchen: 'Karlchen',
+    karlchenGefangen: 'Karlchen caught',
+    dulleGefangen: 'Dulle caught',
+  },
   settings: {
     stackingTitle: 'Default bock-round mode',
     stackingHint:
@@ -297,6 +309,7 @@ export const en: Resources = {
     playedAtTimeLabel: 'Time (HH:MM)',
     playedAtInvalid: 'Please enter a valid date (DD.MM.YYYY) and time (HH:MM).',
     menuStacking: 'Bock mode...',
+    menuSpecialPoints: 'Special points...',
     menuGroup: 'Assign group...',
     menuSubstitutions: 'Substitutes...',
     substitutionsTitle: 'Substitutes',

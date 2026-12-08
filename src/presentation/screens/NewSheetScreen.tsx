@@ -24,6 +24,8 @@ import { appSettingsFallback } from '@/domain/models/appSettings';
 import { GroupType, groupTypeLabelKey } from '@/domain/models/groupType';
 import type { SheetGroup } from '@/domain/models/sheetGroup';
 import { BockStackingMode } from '@/domain/scoring/bockStackingMode';
+import { overrideFor, type SpecialPointKind } from '@/domain/scoring/specialPoints';
+import { SpecialPointsSwitches } from '@/presentation/widgets/SpecialPointsSwitches';
 import { usePlayerListStore } from '@/application/stores/playerListStore';
 import { useSettingsStore } from '@/application/stores/settingsStore';
 import { useSheetGroupListStore } from '@/application/stores/sheetGroupListStore';
@@ -106,6 +108,8 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
   const settings =
     settingsState.status === 'data' ? settingsState.value : appSettingsFallback;
   const selectedMode = stackingOverride ?? settings.defaultStackingMode;
+  const [specialChoice, setSpecialChoice] = useState<readonly SpecialPointKind[] | null>(null);
+  const specialDisabled = specialChoice ?? settings.disabledSpecialPoints;
 
   const canSubmit = selected.length === playerCount;
 
@@ -157,6 +161,7 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
         groupId,
       }),
       stackingModeOverride: selectedMode,
+      specialPointsOverride: overrideFor(specialDisabled, settings.disabledSpecialPoints),
     };
     await createSheet(sheet, selected);
     navigation.replace('Sheet', { sheetId: sheet.id });
@@ -214,6 +219,12 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
             { value: BockStackingMode.off, label: t('newSheet.stackingOff') },
           ]}
         />
+      </View>
+
+      <View style={{ gap: 8 }}>
+        <Text variant="titleMedium">{t('specialPoints.title')}</Text>
+        <Text variant="bodySmall">{t('specialPoints.hint')}</Text>
+        <SpecialPointsSwitches disabled={specialDisabled} onChange={setSpecialChoice} />
       </View>
 
       <View style={{ gap: 8 }}>

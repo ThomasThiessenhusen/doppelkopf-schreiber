@@ -47,6 +47,7 @@ function sheet(games: readonly Game[]): GameSheet {
     rounds: [{ index: 0, games }],
     dirty: false,
     stackingModeOverride: null,
+    specialPointsOverride: null,
     groupId: null,
     substitutions: [],
   };

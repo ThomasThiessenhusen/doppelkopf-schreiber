@@ -26,13 +26,14 @@ import {
   replaceGame,
   sheetWithGame,
 } from '@/domain/models/gameSheet';
-import { FlagGroup, type ScoreFlag, FlagTarget } from '@/domain/models/scoreFlag';
+import { type ScoreFlag, FlagTarget } from '@/domain/models/scoreFlag';
 import { appSettingsFallback } from '@/domain/models/appSettings';
 import { BockLevel, bockLevelBonus } from '@/domain/scoring/bockLevel';
 import { effectiveStackingMode, isTrigger, resolveBock } from '@/domain/scoring/bockResolver';
 import { BockStackingMode } from '@/domain/scoring/bockStackingMode';
 import { scoreFor } from '@/domain/scoring/scoreCalculator';
-import { FLAG_REQUIRES, selectableFlags } from '@/domain/scoring/scoringRules';
+import { FLAG_REQUIRES, flagByCode } from '@/domain/scoring/scoringRules';
+import { enabledSpecialPoints, specialPointCodes } from '@/domain/scoring/specialPoints';
 import { usePlayerListStore } from '@/application/stores/playerListStore';
 import { useSettingsStore } from '@/application/stores/settingsStore';
 import { useSheetStore } from '@/application/stores/sheetStore';
@@ -49,6 +50,7 @@ import {
   stepsPerSide,
   type AnnouncementSide,
   type StackingCounterSpec,
+  visibleSpecialPointKinds,
 } from '@/presentation/screens/addGame/flagSpecs';
 import {
   flagImplications,
@@ -216,20 +218,42 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
     );
   }, [isSolo, winner, selectedFlags, currentBockLevel]);
 
-  const counterCodes = useMemo(() => {
-    return new Set<string>([
-      ...fuchsSpec.reCodes,
-      ...fuchsSpec.contraCodes,
-      ...doppelkopfSpec.reCodes,
-      ...doppelkopfSpec.contraCodes,
-      ...levelCodes,
-      ...reAnnouncementCodes,
-      ...contraAnnouncementCodes,
-    ]);
-  }, []);
+  const enabledKinds = useMemo(
+    () => visibleSpecialPointKinds(enabledSpecialPoints(sheet, settings.disabledSpecialPoints)),
+    [sheet, settings.disabledSpecialPoints],
+  );
 
-  function flagsByGroup(group: FlagGroup): ScoreFlag[] {
-    return selectableFlags().filter((f) => f.group === group && !counterCodes.has(f.code));
+  /** Chips der sichtbaren Sonderpunkt-Sorten einer Seite, in verbindlicher Reihenfolge. */
+  function specialPointChips(re: boolean): React.ReactNode[] {
+    const sideWins = winner === (re ? WinnerSide.re : WinnerSide.contra);
+    const side = re ? 're' : 'contra';
+    return enabledKinds.map((kind) => {
+      if (kind === 'doppelkopf' || kind === 'fuchsGefangen') {
+        const spec = kind === 'doppelkopf' ? doppelkopfSpec : fuchsSpec;
+        return (
+          <StackingCounterChip
+            key={`${side}-${kind}`}
+            label={t(spec.labelKey)}
+            count={stackingCount(spec, re)}
+            sign={sideWins ? 1 : -1}
+            onTap={() => cycleStacking(spec, re)}
+          />
+        );
+      }
+      const code = specialPointCodes(kind)[side][0];
+      const f = code === undefined ? null : flagByCode(code);
+      if (f === null) return null;
+      return (
+        <FlagChip
+          key={f.code}
+          flag={f}
+          selected={selectedFlags.has(f.code)}
+          displayedValue={displayedValue(f)}
+          enabled={!isFlagBlockedByConflict(f, selectedFlags)}
+          onChanged={(sel) => onFlagToggled(f, sel)}
+        />
+      );
+    });
   }
 
   function announcementCount(re: boolean): number {
@@ -437,28 +461,9 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
               {buildAnnouncementChipLabel(announcementCount(true), 're')}
             </Chip>
           </View>
-          <FlagGroupSection
-            flags={flagsByGroup(FlagGroup.reParty)}
-            selected={selectedFlags}
-            onToggle={onFlagToggled}
-            displayedValue={displayedValue}
-            trailingChips={[
-              <StackingCounterChip
-                key="reFuchs"
-                label={t(fuchsSpec.labelKey)}
-                count={stackingCount(fuchsSpec, true)}
-                sign={winner === WinnerSide.re ? 1 : -1}
-                onTap={() => cycleStacking(fuchsSpec, true)}
-              />,
-              <StackingCounterChip
-                key="reDoko"
-                label={t(doppelkopfSpec.labelKey)}
-                count={stackingCount(doppelkopfSpec, true)}
-                sign={winner === WinnerSide.re ? 1 : -1}
-                onTap={() => cycleStacking(doppelkopfSpec, true)}
-              />,
-            ]}
-          />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {specialPointChips(true)}
+          </View>
         </View>
         <View style={{ flex: 1, gap: 6 }}>
           <Text variant="bodyMedium" style={{ fontWeight: '600' }}>
@@ -473,28 +478,9 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
               {buildAnnouncementChipLabel(announcementCount(false), 'contra')}
             </Chip>
           </View>
-          <FlagGroupSection
-            flags={flagsByGroup(FlagGroup.contraParty)}
-            selected={selectedFlags}
-            onToggle={onFlagToggled}
-            displayedValue={displayedValue}
-            trailingChips={[
-              <StackingCounterChip
-                key="contraFuchs"
-                label={t(fuchsSpec.labelKey)}
-                count={stackingCount(fuchsSpec, false)}
-                sign={winner === WinnerSide.contra ? 1 : -1}
-                onTap={() => cycleStacking(fuchsSpec, false)}
-              />,
-              <StackingCounterChip
-                key="contraDoko"
-                label={t(doppelkopfSpec.labelKey)}
-                count={stackingCount(doppelkopfSpec, false)}
-                sign={winner === WinnerSide.contra ? 1 : -1}
-                onTap={() => cycleStacking(doppelkopfSpec, false)}
-              />,
-            ]}
-          />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {specialPointChips(false)}
+          </View>
         </View>
       </View>
 
@@ -597,42 +583,6 @@ function previewText(
   return isSolo
     ? t('addGame.previewSoloValue', { value, solist: solistValue })
     : t('addGame.previewValue', { value });
-}
-
-interface FlagGroupSectionProps {
-  flags: readonly ScoreFlag[];
-  selected: ReadonlySet<string>;
-  onToggle: (f: ScoreFlag, selected: boolean) => void;
-  displayedValue: (f: ScoreFlag) => number;
-  trailingChips?: readonly React.ReactNode[];
-}
-
-function FlagGroupSection({
-  flags,
-  selected,
-  onToggle,
-  displayedValue,
-  trailingChips,
-}: FlagGroupSectionProps) {
-  function chipFor(f: ScoreFlag) {
-    return (
-      <FlagChip
-        key={f.code}
-        flag={f}
-        selected={selected.has(f.code)}
-        displayedValue={displayedValue(f)}
-        enabled={!isFlagBlockedByConflict(f, selected)}
-        onChanged={(sel) => onToggle(f, sel)}
-      />
-    );
-  }
-
-  return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-      {flags.map((f) => chipFor(f))}
-      {trailingChips}
-    </View>
-  );
 }
 
 interface StackingCounterChipProps {

@@ -37,6 +37,7 @@ function s(
     rounds: [],
     dirty: false,
     stackingModeOverride: null,
+    specialPointsOverride: null,
     groupId,
     substitutions: [],
   };
@@ -71,6 +72,7 @@ test('full backup round-trip into empty storage reproduces source byte-for-byte'
   await repositories.settings().save({
     defaultStackingMode: BockStackingMode.doppelbock,
     language: 'de',
+    disabledSpecialPoints: [],
   });
 
   const file = await exportBackup();
@@ -111,6 +113,7 @@ test('full backup round-trip into empty storage reproduces source byte-for-byte'
   expect(sheets[0]!.groupId).toBe('grp-1');
   expect(await repositories.settings().load()).toEqual({
     defaultStackingMode: BockStackingMode.doppelbock,
+    disabledSpecialPoints: [],
     language: 'de',
   });
 });

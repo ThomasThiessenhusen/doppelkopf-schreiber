@@ -12,6 +12,7 @@ function legacySheet(id: string, players: readonly { id: string; playerName: str
     rounds: [],
     dirty: false,
     stackingModeOverride: null,
+    specialPointsOverride: null,
     groupId: null,
   };
 }
@@ -94,6 +95,7 @@ describe('runV2Migration', () => {
       rounds: [],
       dirty: false,
       stackingModeOverride: null,
+      specialPointsOverride: null,
       groupId: null,
     });
 

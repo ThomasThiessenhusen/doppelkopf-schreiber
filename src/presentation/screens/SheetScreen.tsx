@@ -37,6 +37,13 @@ import {
   resolveBock,
 } from '@/domain/scoring/bockResolver';
 import { BockStackingMode, bockStackingModeFromJson } from '@/domain/scoring/bockStackingMode';
+import {
+  overrideFor,
+  rawDisabledSpecialPoints,
+  usedSpecialPoints,
+  type SpecialPointKind,
+} from '@/domain/scoring/specialPoints';
+import { SpecialPointsSwitches } from '@/presentation/widgets/SpecialPointsSwitches';
 import { scoreFor, totalsFor } from '@/domain/scoring/scoreCalculator';
 import { usePlayerListStore } from '@/application/stores/playerListStore';
 import { useSettingsStore } from '@/application/stores/settingsStore';
@@ -88,6 +95,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
   const renameSheet = useSheetStore((s) => s.renameSheet);
   const setPlayedAt = useSheetStore((s) => s.setPlayedAt);
   const setStackingModeOverride = useSheetStore((s) => s.setStackingModeOverride);
+  const setSpecialPointsOverride = useSheetStore((s) => s.setSpecialPointsOverride);
   const deleteGame = useSheetStore((s) => s.deleteGame);
   const updateGame = useSheetStore((s) => s.updateGame);
   const setGroup = useSheetStore((s) => s.setGroup);
@@ -171,6 +179,8 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [stackingDialogOpen, setStackingDialogOpen] = useState(false);
+  const [specialDialogOpen, setSpecialDialogOpen] = useState(false);
+  const [specialChoice, setSpecialChoice] = useState<readonly SpecialPointKind[]>([]);
   const [stackingChoice, setStackingChoice] = useState<'default' | BockStackingMode>(
     sheet.stackingModeOverride ?? 'default',
   );
@@ -237,6 +247,16 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
     setStackingDialogOpen(true);
   }, [sheet.stackingModeOverride]);
 
+  const openSpecialDialog = useCallback(() => {
+    setSpecialChoice(rawDisabledSpecialPoints(sheet, settings.disabledSpecialPoints));
+    setSpecialDialogOpen(true);
+  }, [sheet, settings.disabledSpecialPoints]);
+
+  async function submitSpecial() {
+    await setSpecialPointsOverride(overrideFor(specialChoice, settings.disabledSpecialPoints));
+    setSpecialDialogOpen(false);
+  }
+
   async function submitStacking() {
     const v = stackingChoice === 'default' ? null : stackingChoice;
     await setStackingModeOverride(v);
@@ -287,6 +307,13 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
               onPress={() => {
                 setMenuOpen(false);
                 openStackingDialog();
+              }}
+            />
+            <Menu.Item
+              title={t('sheet.menuSpecialPoints')}
+              onPress={() => {
+                setMenuOpen(false);
+                openSpecialDialog();
               }}
             />
             <Menu.Item
@@ -356,7 +383,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
         </View>
       ),
     });
-  }, [navigation, sheet.title, sheet.id, t, menuOpen, openRename, openPlayedAt, openStackingDialog, sheet.groupId]);
+  }, [navigation, sheet.title, sheet.id, t, menuOpen, openRename, openPlayedAt, openStackingDialog, openSpecialDialog, sheet.groupId]);
 
   return (
     <View style={{ flex: 1 }}>
@@ -526,6 +553,23 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
           <Dialog.Actions>
             <Button onPress={() => setStackingDialogOpen(false)}>{t('common.cancel')}</Button>
             <Button mode="contained" onPress={() => void submitStacking()}>
+              {t('sheet.apply')}
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
+
+        <Dialog visible={specialDialogOpen} onDismiss={() => setSpecialDialogOpen(false)}>
+          <Dialog.Title>{t('specialPoints.title')}</Dialog.Title>
+          <Dialog.Content>
+            <SpecialPointsSwitches
+              disabled={specialChoice}
+              locked={usedSpecialPoints(sheet)}
+              onChange={setSpecialChoice}
+            />
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button onPress={() => setSpecialDialogOpen(false)}>{t('common.cancel')}</Button>
+            <Button mode="contained" onPress={() => void submitSpecial()}>
               {t('sheet.apply')}
             </Button>
           </Dialog.Actions>

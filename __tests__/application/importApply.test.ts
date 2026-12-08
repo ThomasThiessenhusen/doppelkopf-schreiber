@@ -36,6 +36,7 @@ function s(
     rounds: [],
     dirty: false,
     stackingModeOverride: null,
+    specialPointsOverride: null,
     groupId,
     substitutions: [],
   };
@@ -310,6 +311,7 @@ describe('applyImportPlan — settings', () => {
     const imported = {
       defaultStackingMode: BockStackingMode.doppelbock,
       language: 'de' as const,
+      disabledSpecialPoints: [],
     };
     const result = await applyImportPlan(plan, { settings: imported });
     expect(result.settingsReplaced).toBe(true);
