@@ -524,7 +524,6 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
                 <Text variant="bodyMedium" style={{ fontWeight: '600' }}>
                   {t('addGame.manualBockTitle')}
                 </Text>
-                <Text variant="bodySmall">{t('addGame.manualBockHint')}</Text>
               </View>
               <Switch value={triggersManualBock} onValueChange={setTriggersManualBock} />
             </View>
