@@ -28,7 +28,6 @@ export function TeamPicker({
   const theme = useTheme();
   const activePlayers = players.filter((p) => p.id !== sittingOutPlayerId);
   const reCount = selectedRePlayerIds.size;
-  const hasPreview = reCount === 1 || reCount === 2;
   const hasAussetzer = sittingOutPlayerId !== null;
 
   function toggle(p: Player, isSelected: boolean) {
@@ -40,12 +39,6 @@ export function TeamPicker({
     }
     onChanged(next);
   }
-
-  const contraNames = activePlayers
-    .filter((p) => !selectedRePlayerIds.has(p.id))
-    .map(playerDisplayName)
-    .join(' & ');
-  const modeLabel = reCount === 1 ? t('teamPicker.modeSolo') : t('teamPicker.modeNormal');
 
   return (
     <View style={{ gap: 6 }}>
@@ -81,25 +74,14 @@ export function TeamPicker({
             </Chip>
           );
         })}
+        {hasAussetzer && (
+          <AussetzerChip
+            players={players}
+            sittingOutPlayerId={sittingOutPlayerId}
+            onSittingOutChanged={onSittingOutChanged}
+          />
+        )}
       </View>
-      {(hasPreview || hasAussetzer) && (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          {hasAussetzer && (
-            <AussetzerChip
-              players={players}
-              sittingOutPlayerId={sittingOutPlayerId}
-              onSittingOutChanged={onSittingOutChanged}
-            />
-          )}
-          <View style={{ flex: 1 }}>
-            {hasPreview && (
-              <Text variant="bodySmall">
-                {t('teamPicker.summary', { mode: modeLabel, names: contraNames })}
-              </Text>
-            )}
-          </View>
-        </View>
-      )}
     </View>
   );
 }
