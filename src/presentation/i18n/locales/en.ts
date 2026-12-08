@@ -231,7 +231,7 @@ export const en: Resources = {
     },
     previewSoloValue: 'Game value: {{value}}   ·   Solist: {{solist}}',
     previewValue: 'Game value: {{value}}',
-    manualBockTitle: 'Force new Bock round',
+    manualBockTitle: 'Force',
     submitNew: 'Save game',
     submitEdit: 'Save changes',
     deleteGame: 'Delete game',

@@ -229,7 +229,7 @@ export const de = {
     },
     previewSoloValue: 'Spielwert: {{value}}   ·   Solist: {{solist}}',
     previewValue: 'Spielwert: {{value}}',
-    manualBockTitle: 'Neue Bockrunde erzwingen',
+    manualBockTitle: 'Erzwingen',
     submitNew: 'Spiel speichern',
     submitEdit: 'Änderungen speichern',
     deleteGame: 'Spiel löschen',
