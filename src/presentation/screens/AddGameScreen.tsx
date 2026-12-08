@@ -12,7 +12,6 @@ import {
   Dialog,
   Icon,
   Portal,
-  SegmentedButtons,
   Text,
   useTheme,
 } from 'react-native-paper';
@@ -37,6 +36,7 @@ import { usePlayerListStore } from '@/application/stores/playerListStore';
 import { useSettingsStore } from '@/application/stores/settingsStore';
 import { useSheetStore } from '@/application/stores/sheetStore';
 import { createPlayerLookup, resolveSheetPlayers } from '@/domain/models/playerLookup';
+import { playerDisplayName } from '@/domain/models/player';
 import { FlagChip } from '@/presentation/widgets/FlagChip';
 import { TeamPicker } from '@/presentation/widgets/TeamPicker';
 import {
@@ -203,6 +203,18 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
       ),
     [isSolo, winner, selectedFlags, triggersManualBock],
   );
+
+  const reCount = rePlayerIds.size;
+  const teamSummary =
+    reCount === 1 || reCount === 2
+      ? t('teamPicker.summary', {
+          mode: reCount === 1 ? t('teamPicker.modeSolo') : t('teamPicker.modeNormal'),
+          names: activePlayers
+            .filter((p) => !rePlayerIds.has(p.id))
+            .map(playerDisplayName)
+            .join(' & '),
+        })
+      : null;
 
   const preview = useMemo(() => {
     return scoreFor(
@@ -417,23 +429,28 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
         }
       />
 
-      <SegmentedButtons
-        value={winner}
-        onValueChange={(v) =>
-          setWinner(v === WinnerSide.contra ? WinnerSide.contra : WinnerSide.re)
-        }
-        buttons={[
-          {
-            value: WinnerSide.re,
-            label: isSolo ? t('addGame.winnerSoloRe') : t('addGame.winnerRe'),
-          },
-          { value: WinnerSide.contra, label: t('addGame.winnerKontra') },
-        ]}
-      />
-
       <View
-        style={{ flexDirection: 'row', alignSelf: 'center', alignItems: 'center', gap: 12 }}
+        style={{
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          alignItems: 'center',
+          gap: 12,
+        }}
       >
+        {/* Ein Button, der zwischen den Gewinnern umschaltet. */}
+        <Button
+          mode="contained-tonal"
+          compact
+          icon="swap-horizontal"
+          onPress={() => setWinner(winner === WinnerSide.re ? WinnerSide.contra : WinnerSide.re)}
+        >
+          {winner === WinnerSide.contra
+            ? t('addGame.winnerKontra')
+            : isSolo
+              ? t('addGame.winnerSoloRe')
+              : t('addGame.winnerRe')}
+        </Button>
         <Chip selected={levelCount() > 0} showSelectedCheck={false} onPress={() => cycleLevel()}>
           {buildLevelChipLabel(levelCount())}
         </Chip>
@@ -494,25 +511,33 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
         </View>
       </View>
 
-      <Card mode="contained" style={{ backgroundColor: theme.colors.primaryContainer }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16, gap: 12 }}>
-          <Icon
-            source="calculator-variant-outline"
-            size={20}
-            color={theme.colors.onPrimaryContainer}
-          />
-          <Text
-            style={{
-              color: theme.colors.onPrimaryContainer,
-              fontWeight: '600',
-              flex: 1,
-              fontVariant: ['tabular-nums'],
-            }}
-          >
-            {previewText(t, preview, isSolo)}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <Card mode="contained" style={{ flex: 1, backgroundColor: theme.colors.primaryContainer }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', padding: 16, gap: 12 }}>
+            <Icon
+              source="calculator-variant-outline"
+              size={20}
+              color={theme.colors.onPrimaryContainer}
+            />
+            <Text
+              variant="labelLarge"
+              style={{
+                color: theme.colors.onPrimaryContainer,
+                fontWeight: '600',
+                flex: 1,
+                fontVariant: ['tabular-nums'],
+              }}
+            >
+              {previewText(t, preview, isSolo)}
+            </Text>
+          </View>
+        </Card>
+        {teamSummary !== null && (
+          <Text variant="bodySmall" style={{ flex: 1, textAlign: 'right' }}>
+            {teamSummary}
           </Text>
-        </View>
-      </Card>
+        )}
+      </View>
 
       {mode !== BockStackingMode.off && (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
