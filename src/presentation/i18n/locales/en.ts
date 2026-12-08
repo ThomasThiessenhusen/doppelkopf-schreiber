@@ -324,6 +324,8 @@ export const en: Resources = {
     bockAfterDouble: 'then Bock — {{count}} games',
     bockSingleActive: 'Bock round active — {{played}} of {{total}} played',
     scoreboardTitle: 'Score',
+    viewPerGame: 'Per game',
+    viewRunning: 'Running total',
     scoreboardCrossSum: 'Cross-sum {{sum}}',
     roundTitle: 'Round {{n}}',
     soloLabel: 'Solo',

@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { Card, Icon, Text, useTheme } from 'react-native-paper';
+import { Card, Icon, SegmentedButtons, Text, useTheme } from 'react-native-paper';
 
 import type { Player } from '@/domain/models/player';
 import { playerDisplayName } from '@/domain/models/player';
@@ -27,6 +28,9 @@ function estimateTextWidth(text: string): number {
 }
 const VISIBLE_ROWS = 8;
 
+/** `games`: Punkte je Spiel; `running`: laufende Summe nach jedem Spiel. */
+type ScoreboardView = 'games' | 'running';
+
 export interface ScoreboardProps {
   players: readonly Player[];
   /** Punkte pro Spieler aufsummiert ueber den ganzen Bogen. */
@@ -43,8 +47,6 @@ export interface ScoreboardProps {
     sittingOutPlayerId: string | null;
     /** Bock-Niveau des Spiels; fehlt = kein Bock. */
     bockLevel?: BockLevel;
-    /** Spieler-ID des Solospielers, wenn das Spiel ein Solo war; sonst null/fehlt. */
-    soloPlayerId?: string | null;
   }[];
 }
 
@@ -55,6 +57,7 @@ function formatPoints(points: number): string {
 export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: ScoreboardProps) {
   const { t } = useTranslation();
   const theme = useTheme();
+  const [view, setView] = useState<ScoreboardView>('games');
 
   let crossSum = 0;
   for (const v of totalsByPlayerId.values()) crossSum += v;
@@ -131,6 +134,17 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
           </View>
         </View>
 
+        <SegmentedButtons
+          density="small"
+          value={view}
+          onValueChange={(v) => setView(v as ScoreboardView)}
+          buttons={[
+            { value: 'games', label: t('sheet.viewPerGame') },
+            { value: 'running', label: t('sheet.viewRunning') },
+          ]}
+          style={{ marginBottom: 8 }}
+        />
+
         {/* Header */}
         <View style={{ flexDirection: 'row', paddingVertical: 6 }}>
           <View style={{ width: numberColWidth }} />
@@ -181,9 +195,15 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
               {players.map((p) => {
                 const isSittingOut = p.id === row.sittingOutPlayerId;
                 const points = row.pointsByPlayerId.get(p.id) ?? 0;
-                const isSolo = !isSittingOut && row.soloPlayerId === p.id;
                 const color = isSittingOut ? theme.colors.onSurfaceVariant : colorForPoints(points);
                 const runningTotal = runningByGame[idx]?.get(p.id) ?? 0;
+                const shown = view === 'running' ? runningTotal : points;
+                const shownColor =
+                  view === 'running'
+                    ? isSittingOut
+                      ? theme.colors.onSurfaceVariant
+                      : colorForPoints(runningTotal)
+                    : color;
                 return (
                   <View
                     key={p.id}
@@ -192,7 +212,6 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
                       flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'flex-end',
-                      gap: 4,
                       paddingRight: 4,
                     }}
                   >
@@ -202,31 +221,10 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
                         minWidth: 34,
                         textAlign: 'right',
                         fontVariant: ['tabular-nums'],
-                        color,
-                        ...(isSolo
-                          ? {
-                              fontWeight: 'bold',
-                              borderWidth: 1.5,
-                              borderColor: color ?? theme.colors.outline,
-                              borderRadius: 10,
-                              paddingHorizontal: 8,
-                              overflow: 'hidden',
-                            }
-                          : {}),
+                        color: shownColor,
                       }}
                     >
-                      {isSittingOut ? '—' : formatPoints(points)}
-                    </Text>
-                    <Text
-                      variant="bodySmall"
-                      style={{
-                        minWidth: 26,
-                        textAlign: 'right',
-                        fontVariant: ['tabular-nums'],
-                        color: theme.colors.onSurfaceVariant,
-                      }}
-                    >
-                      {formatPoints(runningTotal)}
+                      {isSittingOut && view === 'games' ? '—' : formatPoints(shown)}
                     </Text>
                   </View>
                 );

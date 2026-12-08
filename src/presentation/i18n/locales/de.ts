@@ -322,6 +322,8 @@ export const de = {
     bockAfterDouble: 'danach Bock — {{count}} Spiele',
     bockSingleActive: 'Bockrunde aktiv — {{played}} von {{total}} gespielt',
     scoreboardTitle: 'Punktestand',
+    viewPerGame: 'Je Spiel',
+    viewRunning: 'Laufende Summe',
     scoreboardCrossSum: 'Quersumme {{sum}}',
     roundTitle: 'Runde {{n}}',
     soloLabel: 'Solo',
