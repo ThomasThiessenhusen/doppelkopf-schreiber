@@ -11,6 +11,7 @@ import {
   Chip,
   Dialog,
   Icon,
+  Menu,
   Portal,
   Text,
   useTheme,
@@ -147,7 +148,10 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
   const [rePlayerIds, setRePlayerIds] = useState<Set<string>>(
     () => new Set(existing?.rePlayerIds ?? []),
   );
-  const [winner, setWinner] = useState<WinnerSide>(existing?.winner ?? WinnerSide.re);
+  // `null` = bei einem neuen Spiel noch nicht gewaehlt; Berechnungen nehmen dann Re als Platzhalter.
+  const [winnerChoice, setWinnerChoice] = useState<WinnerSide | null>(existing?.winner ?? null);
+  const winner = winnerChoice ?? WinnerSide.re;
+  const [winnerMenuOpen, setWinnerMenuOpen] = useState(false);
   const [selectedFlags, setSelectedFlags] = useState<Set<string>>(
     () => new Set(existing?.flagCodes ?? []),
   );
@@ -159,6 +163,7 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
   const activePlayers = players.filter((p) => p.id !== sittingOutId);
   const activeIds = new Set(activePlayers.map((p) => p.id));
   const canSubmit =
+    winnerChoice !== null &&
     (rePlayerIds.size === 1 || rePlayerIds.size === 2) &&
     [...rePlayerIds].every((id) => activeIds.has(id));
 
@@ -191,17 +196,19 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
 
   const triggersBock = useMemo(
     () =>
-      isTrigger(
-        createGame({
-          rePlayerIds: isSolo ? ['re1'] : ['re1', 're2'],
-          contraPlayerIds: isSolo ? ['c1', 'c2', 'c3'] : ['c1', 'c2'],
-          winner,
-          flagCodes: [...selectedFlags],
-          isSolo,
-          triggersManualBock,
-        }),
-      ),
-    [isSolo, winner, selectedFlags, triggersManualBock],
+      winnerChoice === null
+        ? triggersManualBock
+        : isTrigger(
+            createGame({
+              rePlayerIds: isSolo ? ['re1'] : ['re1', 're2'],
+              contraPlayerIds: isSolo ? ['c1', 'c2', 'c3'] : ['c1', 'c2'],
+              winner,
+              flagCodes: [...selectedFlags],
+              isSolo,
+              triggersManualBock,
+            }),
+          ),
+    [isSolo, winner, winnerChoice, selectedFlags, triggersManualBock],
   );
 
   const reCount = rePlayerIds.size;
@@ -438,17 +445,51 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
           gap: 8,
         }}
       >
-        {/* Ein Chip, der zwischen den Gewinnern umschaltet. */}
-        <Chip
-          showSelectedCheck={false}
-          onPress={() => setWinner(winner === WinnerSide.re ? WinnerSide.contra : WinnerSide.re)}
+        {/* Ungewaehlt: Menue zur Auswahl; danach schaltet ein Tipp zwischen den Gewinnern um. */}
+        <Menu
+          visible={winnerMenuOpen}
+          onDismiss={() => setWinnerMenuOpen(false)}
+          anchor={
+            <Chip
+              icon="trophy-outline"
+              showSelectedCheck={false}
+              mode={winnerChoice === null ? 'outlined' : 'flat'}
+              textStyle={
+                winnerChoice === null ? { color: theme.colors.onSurfaceVariant } : undefined
+              }
+              onPress={() =>
+                winnerChoice === null
+                  ? setWinnerMenuOpen(true)
+                  : setWinnerChoice(
+                      winnerChoice === WinnerSide.re ? WinnerSide.contra : WinnerSide.re,
+                    )
+              }
+            >
+              {winnerChoice === null
+                ? t('addGame.winnerUnset')
+                : winnerChoice === WinnerSide.contra
+                  ? t('addGame.winnerKontra')
+                  : isSolo
+                    ? t('addGame.winnerSoloRe')
+                    : t('addGame.winnerRe')}
+            </Chip>
+          }
         >
-          {winner === WinnerSide.contra
-            ? t('addGame.winnerKontra')
-            : isSolo
-              ? t('addGame.winnerSoloRe')
-              : t('addGame.winnerRe')}
-        </Chip>
+          <Menu.Item
+            title={isSolo ? t('addGame.winnerSoloRe') : t('addGame.winnerRe')}
+            onPress={() => {
+              setWinnerMenuOpen(false);
+              setWinnerChoice(WinnerSide.re);
+            }}
+          />
+          <Menu.Item
+            title={t('addGame.winnerKontra')}
+            onPress={() => {
+              setWinnerMenuOpen(false);
+              setWinnerChoice(WinnerSide.contra);
+            }}
+          />
+        </Menu>
         <Chip selected={levelCount() > 0} showSelectedCheck={false} onPress={() => cycleLevel()}>
           {buildLevelChipLabel(levelCount())}
         </Chip>
@@ -526,7 +567,7 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
                 fontVariant: ['tabular-nums'],
               }}
             >
-              {previewText(t, preview, isSolo)}
+              {winnerChoice === null ? '–' : previewText(t, preview, isSolo)}
             </Text>
           </View>
         </Card>
@@ -554,6 +595,8 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
           </Chip>
         </View>
       )}
+
+      {winnerChoice === null && <Text variant="bodySmall">{t('addGame.winnerRequired')}</Text>}
 
       <Button mode="contained" icon="check" disabled={!canSubmit} onPress={() => void submit()}>
         {existing === null ? t('addGame.submitNew') : t('addGame.submitEdit')}
