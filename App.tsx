@@ -60,10 +60,6 @@ function HomeHeaderRight() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   return (
     <>
-      <IconButton
-        icon="file-document-edit-outline"
-        onPress={() => navigation.navigate('PaperSheetStart')}
-      />
       <IconButton icon="account-group-outline" onPress={() => navigation.navigate('Players')} />
       <IconButton icon="cog-outline" onPress={() => navigation.navigate('Settings')} />
     </>

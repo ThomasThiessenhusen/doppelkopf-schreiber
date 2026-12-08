@@ -9,6 +9,7 @@ import type { RootStackParamList } from '@/navigation/types';
 import { pickImportFile } from '@/data/import/pickImportFile';
 
 import { exportBackup } from '@/application/export/exportService';
+import { formatAppVersion, getAppVersionInfo } from '@/core/appVersion';
 import { saveExportToFile, shareExport } from '@/data/export/fileShare';
 import type { LanguagePreference } from '@/domain/models/appSettings';
 import { BockStackingMode } from '@/domain/scoring/bockStackingMode';
@@ -138,12 +139,26 @@ export function SettingsScreen() {
         >
           {t('exportImport.importButton')}
         </Button>
+        <Button
+          mode="contained-tonal"
+          icon="file-document-edit-outline"
+          onPress={() => navigation.navigate('PaperSheetStart')}
+        >
+          {t('nav.paperStart')}
+        </Button>
       </View>
 
       <View style={{ gap: 12 }}>
         <Text variant="titleMedium">{t('storage.title')}</Text>
         <Text variant="bodySmall">
           {storageMode === null ? t('common.loading') : t(storageModeKey(storageMode))}
+        </Text>
+      </View>
+
+      <View style={{ gap: 12 }}>
+        <Text variant="titleMedium">{t('settings.versionTitle')}</Text>
+        <Text variant="bodySmall" selectable>
+          {formatAppVersion(getAppVersionInfo(), t('settings.buildLabel'))}
         </Text>
       </View>
     </ScrollView>

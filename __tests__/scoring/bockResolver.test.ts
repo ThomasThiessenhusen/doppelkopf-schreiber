@@ -88,6 +88,20 @@ describe('BockResolver — isTrigger', () => {
     expect(v[1]).toBe(BockLevel.single);
   });
 
+  test.each([WinnerSide.re, WinnerSide.contra])(
+    'Re UND Kontra angesagt, Gewinner %s -> trigger',
+    (winner) => {
+      let sheet = makeSheet();
+      sheet = sheetWithGame(
+        sheet,
+        classicGame({ winner, flagCodes: [RE_ANNOUNCED, CONTRA_ANNOUNCED] }),
+      );
+      sheet = sheetWithGame(sheet, classicGame());
+      const v = values(resolveBock(sheet, BockStackingMode.sequential));
+      expect(v[1]).toBe(BockLevel.single);
+    },
+  );
+
   test('Verloren ohne Ansage -> kein trigger', () => {
     let sheet = makeSheet();
     sheet = sheetWithGame(sheet, classicGame({ winner: WinnerSide.contra }));
