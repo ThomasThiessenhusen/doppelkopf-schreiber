@@ -92,7 +92,8 @@ function levelFor(activeRunden: number, mode: BockStackingMode): BockLevel {
   return BockLevel.none;
 }
 
-function isTrigger(game: Game): boolean {
+/** Loest dieses Spiel (manuell oder durch verlorene Ansage) eine neue Bockrunde aus? */
+export function isTrigger(game: Game): boolean {
   if (game.triggersManualBock) return true;
   const hasReAnnounced = game.flagCodes.includes(RE_ANNOUNCED_CODE);
   const hasContraAnnounced = game.flagCodes.includes(CONTRA_ANNOUNCED_CODE);

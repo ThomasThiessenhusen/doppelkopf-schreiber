@@ -101,37 +101,29 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
           <Text variant="titleMedium" style={{ flex: 1 }}>
             {t('sheet.scoreboardTitle')}
           </Text>
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              backgroundColor: crossSumOk
-                ? theme.colors.primaryContainer
-                : theme.colors.errorContainer,
-              paddingHorizontal: 8,
-              paddingVertical: 4,
-              borderRadius: 8,
-              gap: 4,
-            }}
-          >
-            <Icon
-              source={crossSumOk ? 'check-circle-outline' : 'alert-outline'}
-              size={16}
-              color={
-                crossSumOk ? theme.colors.onPrimaryContainer : theme.colors.onErrorContainer
-              }
-            />
-            <Text
+          {!crossSumOk && (
+            <View
               style={{
-                fontSize: Math.round(12 * FONT_SCALE),
-                color: crossSumOk
-                  ? theme.colors.onPrimaryContainer
-                  : theme.colors.onErrorContainer,
+                flexDirection: 'row',
+                alignItems: 'center',
+                backgroundColor: theme.colors.errorContainer,
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 8,
+                gap: 4,
               }}
             >
-              {t('sheet.scoreboardCrossSum', { sum: crossSum })}
-            </Text>
-          </View>
+              <Icon source="alert-outline" size={16} color={theme.colors.onErrorContainer} />
+              <Text
+                style={{
+                  fontSize: Math.round(12 * FONT_SCALE),
+                  color: theme.colors.onErrorContainer,
+                }}
+              >
+                {t('sheet.scoreboardCrossSum', { sum: crossSum })}
+              </Text>
+            </View>
+          )}
         </View>
 
         <SegmentedButtons
