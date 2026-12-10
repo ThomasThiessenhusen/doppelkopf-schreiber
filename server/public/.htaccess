@@ -10,5 +10,3 @@ RewriteRule ^api/v1/(.*)$ api/v1/index.php?route=$1 [QSA,L]
 <Files "config.php">
     Require all denied
 </Files>
-
-php_flag display_errors off
