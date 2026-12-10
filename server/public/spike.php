@@ -21,6 +21,14 @@ function loadConfig(): array
     out(500, ['error' => 'config_missing']);
 }
 
+// Zugriffsschutz: nur mit Geheimnis aus config.php ('spike_secret'), Header X-Spike-Secret.
+$config = loadConfig();
+$secret = (string) ($config['spike_secret'] ?? '');
+$given = (string) ($_SERVER['HTTP_X_SPIKE_SECRET'] ?? '');
+if ($secret === '' || !hash_equals($secret, $given)) {
+    out(403, ['error' => 'forbidden']);
+}
+
 $action = $_GET['action'] ?? 'info';
 
 if ($action === 'info') {

@@ -11,20 +11,23 @@ Plan: [plans/2026-12-10-gruppen-sync-server.md](superpowers/plans/2026-12-10-gru
 
    ```php
    <?php
-   return ['host' => '...', 'name' => '...', 'user' => '...', 'pass' => '...'];
+   return ['host' => '...', 'name' => '...', 'user' => '...', 'pass' => '...',
+           'spike_secret' => '<langer Zufallswert>'];
    ```
 
 3. Per SFTP den **Inhalt** von `server/public/` in den Webroot der Domain hochladen
    (inkl. `.htaccess`, `spike.php`, `api/`). `config.php` eine Ebene ueber den Webroot legen;
    geht das nicht, in den Webroot selbst (die `.htaccess` sperrt sie dort).
-4. Im Browser pruefen: `https://mein-naechster-urlaub.de/spike.php?action=info`.
+4. Im Browser ohne Header muss `https://mein-naechster-urlaub.de/spike.php?action=info` jetzt `403` liefern (Schutz greift).
 5. Vertragstest ausfuehren (PowerShell):
 
    ```powershell
-   $env:SYNC_BASE_URL='https://mein-naechster-urlaub.de'; npx jest syncServer
+   $env:SYNC_BASE_URL='https://mein-naechster-urlaub.de'; $env:SYNC_SPIKE_SECRET='<spike_secret>'; npx jest syncServer
    ```
 
-Go, wenn alle drei Spike-Tests gruen sind. Sonst stoppen und klaeren.
+`spike.php` ist nur mit dem Header `X-Spike-Secret` erreichbar (sonst 403). Nach dem Spike die Datei vom Server loeschen (Task 6 entfernt sie auch aus dem Repo).
+
+Go, wenn alle vier Spike-Tests gruen sind. Sonst stoppen und klaeren.
 
 ## Spike-Ergebnis
 
