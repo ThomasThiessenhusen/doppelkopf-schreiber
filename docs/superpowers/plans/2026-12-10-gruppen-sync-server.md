@@ -22,7 +22,7 @@
 - Geloeschte Gruppe -> HTTP 410; unbekannter/erneuerter Schluessel -> HTTP 404.
 - Limits (Testgroessenordnung): bis 100 Spiele/Bogen, 50 Boegen/Gruppe, 10 Geraete; Request-Body <= 256 KB.
 - Keine Zugangsdaten im Repo: `server/config.php` ist gitignored, nur `server/config.example.php` ist eingecheckt.
-- Web-Build/CORS ist nicht Teil von Version 1. Kein Universal/App-Link.
+- Web-Build auf GitHub Pages synct mit (Thomas, 2026-12-15): CORS fuer erlaubte Herkuenfte (Task 6). Kein Universal/App-Link.
 - Nur-Android/iOS-unabhaengig: keine App-Aenderung in diesem Plan ausser einer reinen Typdatei.
 - Vor dem Commit: `npm run typecheck`, `npm run lint`, `npm test`.
 
@@ -183,17 +183,20 @@ Expected: PASS. **Go**, wenn alles gruen; **No-Go** (Plan stoppen, mit Thomas kl
 
 ---
 
-### Task 6: Landingpage, Spike entfernen, Deployment-Doku
+### Task 6: Landingpage, CORS, Spike entfernen, Deployment-Doku
+
+> Ergaenzt 2026-12-15 (Thomas): CORS fuer die Web-App auf GitHub Pages und Knopf "Im Browser oeffnen".
 
 **Files:**
 - Create: `server/public/g.php`
-- Modify: `server/public/.htaccess`, `docs/sync-server.md`, `__tests__/integration/syncServer.contract.test.ts`
+- Modify: `server/public/.htaccess`, `server/public/api/v1/index.php`, `server/src/Db.php`, `server/config.example.php`, `docs/sync-server.md`, `__tests__/integration/syncServer.contract.test.ts`, `.github/workflows/sync-spike.yml`
 - Delete: `server/spike/spike.php` und der `describe('spike')`-Block
 
 **Interfaces:**
-- Produces: `GET /g/<key>` -> HTML (200) mit Anleitung "App oeffnen -> Gruppe beitreten -> Link einfuegen", dem vollstaendigen Link und einem Kopieren-Knopf; **kein Datenabruf** und kein Gruppenname (Schluessel wird nur angezeigt). Ungueltiger Schluessel (nicht 32 Hex-Zeichen) -> 404-Seite.
+- Produces: `GET /g/<key>` -> HTML (200) mit Anleitung "App oeffnen -> Gruppe beitreten -> Link einfuegen", dem vollstaendigen Link und einem Kopieren-Knopf; **kein Datenabruf** und kein Gruppenname (Schluessel wird nur angezeigt). Ungueltiger Schluessel (nicht 32 Hex-Zeichen) -> 404-Seite. Zusaetzlich Knopf "Im Browser oeffnen" -> `<web_app_url>#join=<key>` (Standard `https://thomasthiessenhusen.github.io/doppelkopf-schreiber/`).
+- Produces (CORS): fuer erlaubte `Origin` (config `cors_origins`, Standard Pages + `http://localhost:8081`) auf allen API-Antworten `Access-Control-Allow-Origin: <origin>`, `Vary: Origin`, `Access-Control-Expose-Headers: Retry-After`; `OPTIONS` -> 204 mit `Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, X-Admin-Token`, `Access-Control-Max-Age: 600`, ohne DB-Zugriff. Fremde Origin -> kein `Access-Control-Allow-Origin`.
 
-- [ ] **Step 1: Failing Tests:** `GET /g/<32 hex> -> 200, text/html, enthaelt den Link`; `GET /g/xyz -> 404`; `die Seite enthaelt keinen Gruppennamen und keine Daten` (Gruppe mit Namen "Geheim" anlegen, Seite darf "Geheim" nicht enthalten).
+- [ ] **Step 1: Failing Tests:** `GET /g/<32 hex> -> 200, text/html, enthaelt den Link`; `GET /g/xyz -> 404`; `die Seite enthaelt keinen Gruppennamen und keine Daten` (Gruppe mit Namen "Geheim" anlegen, Seite darf "Geheim" nicht enthalten); `Seite enthaelt Knopf zur Web-App mit #join=<key>`; `Preflight von GitHub Pages -> 204 mit CORS-Headern`; `GET/Fehlerantwort mit erlaubter Origin traegt Access-Control-Allow-Origin`; `fremde Origin bekommt keinen Access-Control-Allow-Origin`.
 - [ ] **Step 2: Tests ausfuehren, fehlschlagen.**
 - [ ] **Step 3: `g.php` schreiben** (Schluessel per Regex `^[0-9a-f]{32}$` pruefen, HTML-escaped ausgeben, `<meta name="robots" content="noindex">`).
 - [ ] **Step 4: Spike-Datei und -Test entfernen; `docs/sync-server.md` finalisieren:** DB anlegen, `config.php` aus Vorlage, SFTP-Upload der Ordner `server/public` und `server/src`, `schema.sql` einspielen, Vertragstests ausfuehren, Schluessel-Rotation und Admin-Token erklaeren.
@@ -205,5 +208,5 @@ Expected: PASS. **Go**, wenn alles gruen; **No-Go** (Plan stoppen, mit Thomas kl
 ## Self-Review (Spec-Abdeckung)
 
 - Gruppenschluessel/Admin-Token/Rotation/Loeschen: Tasks 3-4. Server-Reihenfolge + Zaehler: Task 3. Tombstones: Tasks 3-4. Spielnummer-Pruefung inkl. `forceAppend`: Task 4. Idempotenz: Tasks 3-4. Hosting-Spike mit Go/No-Go: Task 1. Landingpage: Task 6. Limits/Rate-Limit: Task 5.
-- **Bewusst nicht in diesem Plan** (Folgeplan App-Client): Polling und Backoff, Offline-Warteschlange und Zustand "wartet auf Entscheidung", Spieler-Zuordnung, "Gruppe teilen"/Beitreten, QR-Code, Anzeigename, Hinweis "nicht mehr geteilt". Weiche Sperre und Web-Sync sind laut Design Version 2.
+- **Bewusst nicht in diesem Plan** (Folgeplan App-Client): Polling und Backoff, Offline-Warteschlange und Zustand "wartet auf Entscheidung", Spieler-Zuordnung, "Gruppe teilen"/Beitreten, QR-Code, Anzeigename, Hinweis "nicht mehr geteilt". Weiche Sperre ist laut Design Version 2. Web-Client (`#join=` auswerten, Sync im Browser) gehoert in den Folgeplan; der Server ist dafuer mit CORS vorbereitet (Task 6).
 - Typkonsistenz: `ChangeInput`, `ChangeResult`, `PullResponse`, `PushResponse` nur in `syncApiTypes.ts` definiert; Status-Werte identisch zu Task 4.

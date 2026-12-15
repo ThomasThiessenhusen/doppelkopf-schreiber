@@ -134,7 +134,7 @@ vor dem Entstehen abgefangen. Verworfen: Doppel-Warnung hinterher.
 - **Groessenordnung** fuer Tests und Limits: bis ca. 100 Spiele pro Bogen, 50 Boegen
   pro Gruppe, 10 Geraete. Polling mit adaptivem Backoff; ein Lasttest ist ein Tor
   vor der Freigabe.
-- **Web-Build:** Teilnahme am Sync ist nett, aber nicht Teil von Version 1.
+- **Web-Build (GitHub Pages):** nimmt ab Version 1 am Sync teil (Entscheidung 2026-12-15, siehe unten).
 
 ## Entscheidungen von Thomas (2026-12-10)
 
@@ -146,6 +146,17 @@ vor dem Entstehen abgefangen. Verworfen: Doppel-Warnung hinterher.
 - **Hosting laut Thomas:** Strato Hosting Starter bietet PHP 8.2 / 8.3 / 8.4 / 8.5 und
   MariaDB 11.8. Claude waehlt PHP 8.4 (ausgereift, lange unterstuetzt) und MariaDB als
   Datenbank; der Hosting-Spike prueft weiterhin Zaehler, SFTP und Limits.
+
+## Entscheidungen von Thomas (2026-12-15)
+
+- **Web-App auf GitHub Pages synct mit.** Der Server sendet CORS-Header fuer eine Liste erlaubter
+  Herkuenfte (Standard: `https://thomasthiessenhusen.github.io` und `http://localhost:8081` fuer die
+  Entwicklung; anpassbar in `config.php`) und beantwortet Preflight-Anfragen (`OPTIONS`).
+- **Landingpage mit Knopf "Im Browser oeffnen":** fuehrt zur Web-App mit dem Schluessel im Fragment,
+  `https://thomasthiessenhusen.github.io/doppelkopf-schreiber/#join=<schluessel>`. Das Fragment
+  erreicht die Server von GitHub nicht. Die Web-App wertet `#join=` im Folgeplan (App-Client) aus.
+- **Hosting:** Domain-Ziel bei Strato ist der Ordner `/spike` (Webroot); `config.php` und `src/` liegen
+  im Hauptverzeichnis daneben. Im Firmennetz ist die Domain gesperrt.
 
 ## Dem Builder ueberlassen
 
