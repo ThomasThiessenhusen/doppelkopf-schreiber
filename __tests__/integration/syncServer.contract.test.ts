@@ -284,6 +284,94 @@ suite('sync server contract', () => {
     });
   });
 
+  describe('Landingpage', () => {
+    const KEY = '0123456789abcdef0123456789abcdef';
+
+    it('GET /g/<32 hex> -> 200, text/html, enthaelt den Link, Kopieren-Knopf und noindex', async () => {
+      const res = await fetch(`${BASE}/g/${KEY}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type') ?? '').toMatch(/text\/html/);
+      const html = await res.text();
+      expect(html).toContain(`/g/${KEY}`);
+      expect(html).toMatch(/Kopieren/);
+      expect(html).toMatch(/<meta name="robots" content="noindex/);
+    });
+
+    it('Knopf "Im Browser oeffnen" fuehrt zur Web-App auf GitHub Pages mit #join=<key>', async () => {
+      const html = await (await fetch(`${BASE}/g/${KEY}`)).text();
+      expect(html).toContain(`https://thomasthiessenhusen.github.io/doppelkopf-schreiber/#join=${KEY}`);
+      expect(html).toMatch(/Im Browser/);
+    });
+
+    it('GET /g/xyz -> 404', async () => {
+      expect((await fetch(`${BASE}/g/xyz`)).status).toBe(404);
+      expect((await fetch(`${BASE}/g/${KEY.toUpperCase()}`)).status).toBe(404);
+    });
+
+    it('die Seite enthaelt keinen Gruppennamen und keine Daten', async () => {
+      const res = await postJson('groups', {
+        name: 'Geheim',
+        deviceName: 'Vertragstest',
+        initial: [change({ payload: { name: 'Spielerin Zebra' } })],
+      });
+      expect(res.status).toBe(201);
+      const g = (await res.json()) as CreateGroupResponse;
+      createdGroups.push({ groupKey: g.groupKey, adminToken: g.adminToken });
+      const html = await (await fetch(`${BASE}/g/${g.groupKey}`)).text();
+      expect(html).not.toMatch(/Geheim|Zebra/);
+    });
+  });
+
+  describe('CORS (Web-App auf GitHub Pages)', () => {
+    const PAGES = 'https://thomasthiessenhusen.github.io';
+
+    it('Preflight von GitHub Pages -> 204 mit CORS-Headern', async () => {
+      const res = await api(`groups/${'0'.repeat(32)}/changes`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: PAGES,
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'content-type,x-admin-token',
+        },
+      });
+      expect(res.status).toBe(204);
+      expect(res.headers.get('access-control-allow-origin')).toBe(PAGES);
+      expect(res.headers.get('access-control-allow-methods') ?? '').toMatch(/POST/);
+      expect(res.headers.get('access-control-allow-methods') ?? '').toMatch(/DELETE/);
+      expect((res.headers.get('access-control-allow-headers') ?? '').toLowerCase()).toMatch(/content-type/);
+      expect((res.headers.get('access-control-allow-headers') ?? '').toLowerCase()).toMatch(/x-admin-token/);
+      expect(res.headers.get('access-control-max-age')).toBe('600');
+    });
+
+    it('Antworten mit erlaubter Origin tragen Access-Control-Allow-Origin, auch Fehler', async () => {
+      const created = await api('groups', {
+        method: 'POST',
+        headers: { Origin: PAGES, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Vertragstest', deviceName: 'Web', initial: [] }),
+      });
+      expect(created.status).toBe(201);
+      expect(created.headers.get('access-control-allow-origin')).toBe(PAGES);
+      const g = (await created.json()) as CreateGroupResponse;
+      createdGroups.push({ groupKey: g.groupKey, adminToken: g.adminToken });
+
+      const missing = await api(`groups/${'0'.repeat(32)}/changes`, { headers: { Origin: PAGES } });
+      expect(missing.status).toBe(404);
+      expect(missing.headers.get('access-control-allow-origin')).toBe(PAGES);
+      expect(missing.headers.get('vary') ?? '').toMatch(/Origin/i);
+    });
+
+    it('fremde Origin bekommt keinen Access-Control-Allow-Origin', async () => {
+      const evil = 'https://evil.example';
+      const get = await api(`groups/${'0'.repeat(32)}/changes`, { headers: { Origin: evil } });
+      expect(get.headers.get('access-control-allow-origin')).toBeNull();
+      const pre = await api('groups', {
+        method: 'OPTIONS',
+        headers: { Origin: evil, 'Access-Control-Request-Method': 'POST' },
+      });
+      expect(pre.headers.get('access-control-allow-origin')).toBeNull();
+    });
+  });
+
   describe('Validierung und Limits', () => {
     const NO_PHP_TEXT = /Warning:|Notice:|Deprecated:|Fatal error|Parse error|<br|Stack trace/i;
 
