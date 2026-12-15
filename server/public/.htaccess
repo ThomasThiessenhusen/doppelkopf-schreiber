@@ -6,6 +6,9 @@ SetEnvIf X-Admin-Token "(.+)" HTTP_X_ADMIN_TOKEN=$1
 # API: /api/v1/<route> -> api/v1/index.php?route=<route>
 RewriteRule ^api/v1/(.*)$ api/v1/index.php?route=$1 [QSA,L]
 
+# Einladungslink: /g/<schluessel> -> g.php?key=<schluessel> (ohne fremde Query-Parameter)
+RewriteRule ^g/([^/]*)/?$ g.php?key=$1 [L]
+
 # DB-Zugang nie ausliefern
 <Files "config.php">
     Require all denied

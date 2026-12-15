@@ -8,6 +8,9 @@ return [
     'pass' => 'DB_PASSWORT',
     // Schluessel zum Hashen von IP-Adressen fuer das Rate-Limit (optional, sonst wird 'pass' genutzt).
     'ip_salt' => 'LANGER_ZUFALLSWERT',
-    // Nur fuer den Hosting-Spike (spike.php), wird mit Task 6 entfernt.
-    'spike_secret' => 'LANGER_ZUFALLSWERT',
+    // Optional: Herkuenfte, die die API aus dem Browser nutzen duerfen (CORS). Standard siehe unten.
+    'cors_origins' => ['https://thomasthiessenhusen.github.io', 'http://localhost:8081'],
+    // Optional: Basis-URL fuer Einladungslinks und Ziel des Knopfs "Im Browser oeffnen" (Landingpage g.php).
+    'public_base_url' => 'https://mein-naechster-urlaub.de',
+    'web_app_url' => 'https://thomasthiessenhusen.github.io/doppelkopf-schreiber/',
 ];

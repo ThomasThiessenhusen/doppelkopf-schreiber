@@ -32,6 +32,12 @@ final class Db
         return is_string($salt) && $salt !== '' ? $salt : (string) $c['pass'];
     }
 
+    /** Optionaler Eintrag aus config.php (z. B. cors_origins), sonst $default. */
+    public static function setting(string $name, mixed $default): mixed
+    {
+        return self::config()[$name] ?? $default;
+    }
+
     /** @return array{host:string,name:string,user:string,pass:string,ip_salt?:string} */
     private static function config(): array
     {

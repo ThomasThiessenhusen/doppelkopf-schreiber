@@ -61,6 +61,29 @@ function adminToken(): ?string
     return null;
 }
 
+/**
+ * CORS fuer die Web-App (GitHub Pages, lokale Entwicklung). Nur erlaubte Herkuenfte bekommen
+ * Access-Control-Allow-Origin; Preflight (OPTIONS) wird ohne DB-Zugriff mit 204 beantwortet.
+ */
+function applyCors(string $method): void
+{
+    header('Vary: Origin');
+    $origin = $_SERVER['HTTP_ORIGIN'] ?? null;
+    $allowed = Db::setting('cors_origins', ['https://thomasthiessenhusen.github.io', 'http://localhost:8081']);
+    if (is_string($origin) && is_array($allowed) && in_array($origin, $allowed, true)) {
+        header('Access-Control-Allow-Origin: ' . $origin);
+        header('Access-Control-Expose-Headers: Retry-After');
+        if ($method === 'OPTIONS') {
+            header('Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS');
+            header('Access-Control-Allow-Headers: Content-Type, X-Admin-Token');
+            header('Access-Control-Max-Age: 600');
+        }
+    }
+    if ($method === 'OPTIONS') {
+        noContent();
+    }
+}
+
 /** Liest den JSON-Body (Objekt oder Array). 413 bei > 256 KB, 400 bei ungueltigem JSON. */
 function readJsonBody(): array
 {
@@ -183,5 +206,6 @@ register_shutdown_function(static function (): void {
 ob_start();
 $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 $path = trim(is_string($_GET['route'] ?? null) ? $_GET['route'] : '', '/');
+applyCors($method);
 RateLimit::check((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
 route($method, $path);
