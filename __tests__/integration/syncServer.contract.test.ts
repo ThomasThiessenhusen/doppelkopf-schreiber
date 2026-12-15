@@ -535,6 +535,66 @@ suite('sync server contract', () => {
       expect(await revive.json()).toEqual({ error: 'limit_exceeded', index: 0 });
     }, 60000);
 
+    const LOAD_MS = Number(process.env.SYNC_LOAD_MS ?? 5 * 60 * 1000);
+    (process.env.SYNC_TEST_LOAD === '1' ? it : it.skip)(
+      'Last: 5 Clients pollen 5 Minuten alle 3 s (jede 10. Anfrage ein Push), Fehlerrate <= 1 %',
+      async () => {
+        const g = await createGroup([change()]);
+        const end = Date.now() + LOAD_MS;
+        const latencies: number[] = [];
+        const failures: Record<string, number> = {};
+        const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+
+        const client = async (i: number): Promise<void> => {
+          await sleep(i * 600); // Clients versetzt starten wie echte Handys
+          let after = 0;
+          for (let n = 0; Date.now() < end; n++) {
+            const t0 = Date.now();
+            try {
+              const isPush = n % 10 === 9;
+              const res = isPush
+                ? await postJson(`groups/${g.groupKey}/changes`, { changes: [change({ deviceName: `Last ${i}` })] })
+                : await api(`groups/${g.groupKey}/changes?after=${after}`);
+              if (!res.ok) {
+                failures[String(res.status)] = (failures[String(res.status)] ?? 0) + 1;
+                await res.text();
+              } else if (isPush) {
+                await res.text();
+              } else {
+                after = ((await res.json()) as PullResponse).seq;
+              }
+            } catch (e) {
+              const name = e instanceof Error ? e.name : 'error';
+              failures[name] = (failures[name] ?? 0) + 1;
+            }
+            const ms = Date.now() - t0;
+            latencies.push(ms);
+            await sleep(3000 - ms);
+          }
+        };
+        await Promise.all(Array.from({ length: 5 }, (_, i) => client(i)));
+
+        const sorted = [...latencies].sort((a, b) => a - b);
+        const pct = (p: number): number => sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))]!;
+        const errors = Object.values(failures).reduce((s, x) => s + x, 0);
+        const stats = {
+          requests: sorted.length,
+          errors,
+          errorRate: Number(((errors / sorted.length) * 100).toFixed(2)),
+          failures,
+          p50ms: pct(50),
+          p95ms: pct(95),
+          maxMs: sorted[sorted.length - 1],
+          durationS: LOAD_MS / 1000,
+        };
+        // Zeile fuer die Auswertung im Workflow-Log (grep LOADTEST)
+        console.log(`LOADTEST ${JSON.stringify(stats)}`);
+        expect(sorted.length).toBeGreaterThan(0);
+        expect(errors / sorted.length).toBeLessThanOrEqual(0.01);
+      },
+      LOAD_MS + 120000,
+    );
+
     (process.env.SYNC_TEST_RATELIMIT === '1' ? it : it.skip)(
       '310 Anfragen in einer Minute von einer IP -> mindestens eine 429 rate_limited',
       async () => {
