@@ -21,6 +21,11 @@ jobs:
       - name: Install
         run: npm ci
 
+      - name: PHP-Syntax (Sync-Server)
+        run: |
+          php --version | head -1
+          find server -name '*.php' -print0 | xargs -0 -n1 php -l
+
       - name: Typecheck
         run: npm run typecheck
 
