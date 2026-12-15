@@ -10,12 +10,20 @@ final class Changes
 {
     private const KINDS = ['group', 'sheet', 'game', 'player'];
 
+    /** Limits (Testgroessenordnung laut Spec). */
+    public const MAX_CHANGES_PER_REQUEST = 20;
+    public const MAX_SHEETS_PER_GROUP = 50;
+    public const MAX_GAMES_PER_SHEET = 100;
+
     /**
      * @param mixed $changes Body-Feld `changes` (wird geprueft)
      * @return array{seq:int,results:list<array<string,mixed>>}
      */
     public static function push(int $groupId, mixed $changes): array
     {
+        if (is_array($changes) && count($changes) > self::MAX_CHANGES_PER_REQUEST) {
+            throw new HttpError(413, 'limit_exceeded');
+        }
         $valid = self::validateAll($changes);
         $pdo = Db::pdo();
         $pdo->beginTransaction();
@@ -71,12 +79,15 @@ final class Changes
             'INSERT INTO rejected (group_id, client_change_id, status, current_game_number, at)
              VALUES (?, ?, ?, ?, UTC_TIMESTAMP())'
         );
+        $countSheets = $pdo->prepare(
+            "SELECT COUNT(*) FROM entities WHERE group_id = ? AND kind = 'sheet' AND deleted = 0"
+        );
         $countGames = $pdo->prepare(
             "SELECT COUNT(*) FROM entities WHERE group_id = ? AND kind = 'game' AND sheet_id = ? AND deleted = 0"
         );
 
         $results = [];
-        foreach ($changes as $c) {
+        foreach ($changes as $index => $c) {
             $findDup->execute([$groupId, $c['clientChangeId']]);
             $dup = $findDup->fetch();
             $findDup->closeCursor();
@@ -109,10 +120,22 @@ final class Changes
                 $countGames->execute([$groupId, $c['sheetId']]);
                 $gameNumber = (int) $countGames->fetchColumn() + 1;
                 $countGames->closeCursor();
+                if ($gameNumber > self::MAX_GAMES_PER_SHEET) {
+                    throw new HttpError(413, 'limit_exceeded', ['index' => $index]);
+                }
                 if (!$c['forceAppend'] && $c['expectedGameNumber'] !== $gameNumber) {
                     $insertRejected->execute([$groupId, $c['clientChangeId'], 'number_taken', $gameNumber]);
                     $results[] = self::result($c, 'number_taken', null, null, $gameNumber);
                     continue;
+                }
+            }
+
+            if ($c['kind'] === 'sheet' && $currentVersion === 0) {
+                $countSheets->execute([$groupId]);
+                $sheets = (int) $countSheets->fetchColumn();
+                $countSheets->closeCursor();
+                if ($sheets >= self::MAX_SHEETS_PER_GROUP) {
+                    throw new HttpError(413, 'limit_exceeded', ['index' => $index]);
                 }
             }
 
@@ -191,7 +214,7 @@ final class Changes
         if (!is_array($c) || array_is_list($c) && $c !== []) {
             throw $bad();
         }
-        $id = static fn (mixed $v): bool => is_string($v) && $v !== '' && strlen($v) <= 64;
+        $id = static fn (mixed $v): bool => is_string($v) && preg_match('/^[A-Za-z0-9_-]{1,64}$/', $v) === 1;
         $kind = $c['kind'] ?? null;
         $sheetId = $c['sheetId'] ?? null;
         $expected = $c['expectedGameNumber'] ?? null;
@@ -205,7 +228,8 @@ final class Changes
             && ($expected === null || is_int($expected) && $expected >= 1)
             && is_bool($c['forceAppend'] ?? false)
             && is_bool($c['deleted'] ?? false)
-            && ($payload === null || is_array($payload))
+            // payload ist ein JSON-Objekt ({} kommt als leeres Array an) oder null
+            && ($payload === null || is_array($payload) && ($payload === [] || !array_is_list($payload)))
             && is_string($device) && trim($device) !== ''
             // Spiele gehoeren zu einem Bogen; ein neues Spiel nennt seine erwartete Nummer oder haengt bewusst an.
             && ($kind !== 'game' || $sheetId !== null)

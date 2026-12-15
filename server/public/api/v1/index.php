@@ -25,6 +25,7 @@ final class HttpError extends RuntimeException
 require_once SRC_DIR . '/Db.php';
 require_once SRC_DIR . '/Groups.php';
 require_once SRC_DIR . '/Changes.php';
+require_once SRC_DIR . '/RateLimit.php';
 
 function jsonOut(int $status, array $body): never
 {
@@ -155,6 +156,9 @@ set_error_handler(static function (int $severity, string $message, string $file,
 
 set_exception_handler(static function (Throwable $e): void {
     if ($e instanceof HttpError) {
+        if ($e->status === 429 && !headers_sent()) {
+            header('Retry-After: 60');
+        }
         jsonOut($e->status, ['error' => $e->error] + $e->extra);
     }
     error_log('sync-api: ' . $e::class . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
@@ -178,5 +182,6 @@ register_shutdown_function(static function (): void {
 
 ob_start();
 $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
-$path = trim((string) ($_GET['route'] ?? ''), '/');
+$path = trim(is_string($_GET['route'] ?? null) ? $_GET['route'] : '', '/');
+RateLimit::check((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
 route($method, $path);

@@ -24,7 +24,15 @@ final class Db
         return self::$pdo;
     }
 
-    /** @return array{host:string,name:string,user:string,pass:string} */
+    /** Schluessel fuer das Hashen von IPs: 'ip_salt' aus config.php, sonst das DB-Passwort (nie im Repo). */
+    public static function ipHashKey(): string
+    {
+        $c = self::config();
+        $salt = $c['ip_salt'] ?? '';
+        return is_string($salt) && $salt !== '' ? $salt : (string) $c['pass'];
+    }
+
+    /** @return array{host:string,name:string,user:string,pass:string,ip_salt?:string} */
     private static function config(): array
     {
         $path = __DIR__ . '/../config.php';
