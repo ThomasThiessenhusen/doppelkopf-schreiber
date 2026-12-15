@@ -12,11 +12,19 @@ const SRC_DIR = __DIR__ . '/../../../src';
 
 final class HttpError extends RuntimeException
 {
-    public function __construct(public readonly int $status, public readonly string $error)
-    {
+    /** @param array<string,mixed> $extra zusaetzliche Felder im JSON-Fehler, z. B. ['index' => 0] */
+    public function __construct(
+        public readonly int $status,
+        public readonly string $error,
+        public readonly array $extra = [],
+    ) {
         parent::__construct($error);
     }
 }
+
+require_once SRC_DIR . '/Db.php';
+require_once SRC_DIR . '/Groups.php';
+require_once SRC_DIR . '/Changes.php';
 
 function jsonOut(int $status, array $body): never
 {
@@ -57,13 +65,36 @@ function readJsonBody(): array
 
 /**
  * Routing-Tabelle: [Methode, Regex ueber den Pfad nach /api/v1/, Handler(array $params): never].
- * Wird ab Task 3 gefuellt.
  *
  * @return list<array{0:string,1:string,2:callable}>
  */
 function routes(): array
 {
-    return [];
+    $changesPath = '#^groups/([0-9a-f]{32})/changes$#';
+    return [
+        ['POST', '#^groups$#', static function (): never {
+            $b = readJsonBody();
+            $name = $b['name'] ?? null;
+            $device = $b['deviceName'] ?? null;
+            if (!is_string($name) || !is_string($device)) {
+                throw new HttpError(400, 'invalid_request');
+            }
+            jsonOut(201, Groups::create($name, $device, $b['initial'] ?? []));
+        }],
+        ['POST', $changesPath, static function (array $p): never {
+            $group = Groups::resolve($p[1]);
+            $b = readJsonBody();
+            jsonOut(200, Changes::push($group['id'], $b['changes'] ?? null));
+        }],
+        ['GET', $changesPath, static function (array $p): never {
+            $group = Groups::resolve($p[1]);
+            $after = $_GET['after'] ?? '0';
+            if (!is_string($after) || preg_match('/^\d{1,15}$/', $after) !== 1) {
+                throw new HttpError(400, 'invalid_request');
+            }
+            jsonOut(200, Changes::pull($group['id'], (int) $after));
+        }],
+    ];
 }
 
 function route(string $method, string $path): never
@@ -91,7 +122,7 @@ set_error_handler(static function (int $severity, string $message, string $file,
 
 set_exception_handler(static function (Throwable $e): void {
     if ($e instanceof HttpError) {
-        jsonOut($e->status, ['error' => $e->error]);
+        jsonOut($e->status, ['error' => $e->error] + $e->extra);
     }
     error_log('sync-api: ' . $e::class . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
     jsonOut(500, ['error' => 'server_error']);
