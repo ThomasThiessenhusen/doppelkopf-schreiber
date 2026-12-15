@@ -263,7 +263,7 @@ suite('sync server contract', () => {
       expect(res.headers.get('content-type') ?? '').toMatch(/text\/html/);
       const html = await res.text();
       expect(html).toContain(`/g/${KEY}`);
-      expect(html).toMatch(/Kopieren/);
+      expect(html).toMatch(/Link kopieren/);
       expect(html).toMatch(/<meta name="robots" content="noindex/);
     });
 
