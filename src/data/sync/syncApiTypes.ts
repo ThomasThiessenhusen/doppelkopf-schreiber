@@ -5,7 +5,12 @@
 
 export type SyncKind = 'group' | 'sheet' | 'game' | 'player';
 
-/** Eine Aenderung, die ein Geraet an den Server schickt. `baseVersion` 0 = neue Entitaet. */
+/**
+ * Eine Aenderung, die ein Geraet an den Server schickt. `baseVersion` 0 = neue Entitaet.
+ * `payload` ist ein JSON-Objekt (hoechstens 16 KB) oder null und kommt beim Lesen exakt so zurueck.
+ * Nach `number_taken` mit einer NEUEN `clientChangeId` erneut senden: dieselbe Id liefert immer
+ * wieder das gespeicherte Ergebnis.
+ */
 export interface ChangeInput {
   clientChangeId: string;
   kind: SyncKind;
@@ -42,7 +47,14 @@ export interface ChangeResult {
   currentGameNumber: number | null;
 }
 
+/**
+ * Schluessel und Admin-Token erzeugt der Client (je 16 Zufallsbytes als 32 Hex-Zeichen, verschieden).
+ * So ist Anlegen wiederholbar: gleiches Paar = gleiche Antwort; vergebener Schluessel mit anderem
+ * Token = 409 `key_taken`.
+ */
 export interface CreateGroupRequest {
+  groupKey: string;
+  adminToken: string;
   name: string;
   deviceName: string;
   initial: ChangeInput[];
@@ -54,9 +66,24 @@ export interface CreateGroupResponse {
   seq: number;
 }
 
+/** POST /groups/{key}/rotate mit Header X-Admin-Token. Wiederholung mit demselben neuen Schluessel = 200. */
+export interface RotateRequest {
+  groupKey: string;
+}
+
+export interface RotateResponse {
+  groupKey: string;
+}
+
+/**
+ * GET /groups/{key}/changes?after=N[&limit=L] (L 1..500, Standard 500).
+ * `seq` ist die seq der letzten gelieferten Aenderung, wenn `hasMore`; sonst der aktuelle Stand der Gruppe.
+ * Mit `hasMore` sofort mit `after=seq` weiterlesen.
+ */
 export interface PullResponse {
   seq: number;
   changes: ChangeRecord[];
+  hasMore: boolean;
 }
 
 export interface PushResponse {

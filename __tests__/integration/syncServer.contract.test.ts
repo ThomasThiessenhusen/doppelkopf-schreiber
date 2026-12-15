@@ -43,10 +43,25 @@ function change(over: Partial<ChangeInput> = {}): ChangeInput {
 /** Von den Tests angelegte Gruppen; afterAll loescht sie wieder (Schluessel kann sich per rotate aendern). */
 const createdGroups: { groupKey: string; adminToken: string }[] = [];
 
+/** 32 Hex-Zeichen (im Test reicht Math.random; die App nimmt expo-crypto). */
+const hex32 = (): string => Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+
+/** Body fuer POST /groups: Schluessel und Admin-Token erzeugt der Client. */
+const groupBody = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  groupKey: hex32(),
+  adminToken: hex32(),
+  name: 'Vertragstest',
+  deviceName: 'Vertragstest',
+  initial: [],
+  ...over,
+});
+
 async function createGroup(initial: ChangeInput[] = []): Promise<CreateGroupResponse> {
-  const res = await postJson('groups', { name: 'Vertragstest', deviceName: 'Vertragstest', initial });
+  const body = groupBody({ initial });
+  const res = await postJson('groups', body);
   expect(res.status).toBe(201);
   const g = (await res.json()) as CreateGroupResponse;
+  expect(g.groupKey).toBe(body['groupKey']);
   createdGroups.push({ groupKey: g.groupKey, adminToken: g.adminToken });
   return g;
 }
@@ -54,8 +69,12 @@ async function createGroup(initial: ChangeInput[] = []): Promise<CreateGroupResp
 const deleteGroup = (key: string, token?: string): Promise<Response> =>
   api(`groups/${key}`, { method: 'DELETE', headers: token === undefined ? {} : { 'X-Admin-Token': token } });
 
-const rotateGroup = (key: string, token: string): Promise<Response> =>
-  api(`groups/${key}/rotate`, { method: 'POST', headers: { 'X-Admin-Token': token } });
+const rotateGroup = (key: string, token: string, newKey: string = hex32()): Promise<Response> =>
+  api(`groups/${key}/rotate`, {
+    method: 'POST',
+    headers: { 'X-Admin-Token': token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ groupKey: newKey }),
+  });
 
 const newGame = (sheetId: string, expectedGameNumber: number, over: Partial<ChangeInput> = {}): ChangeInput =>
   change({ kind: 'game', sheetId, expectedGameNumber, payload: { points: 1 }, ...over });
@@ -66,8 +85,8 @@ async function push(key: string, changes: ChangeInput[]): Promise<PushResponse> 
   return (await res.json()) as PushResponse;
 }
 
-async function pull(key: string, after = 0): Promise<PullResponse> {
-  const res = await api(`groups/${key}/changes?after=${after}`);
+async function pull(key: string, after = 0, limit?: number): Promise<PullResponse> {
+  const res = await api(`groups/${key}/changes?after=${after}${limit === undefined ? '' : `&limit=${limit}`}`);
   expect(res.status).toBe(200);
   return (await res.json()) as PullResponse;
 }
@@ -92,13 +111,61 @@ suite('sync server contract', () => {
   });
 
   describe('Gruppen und Aenderungen', () => {
-    it('Gruppe anlegen liefert 32-stelligen Hex-Schluessel, Admin-Token und seq >= 0', async () => {
+    it('Gruppe anlegen mit Schluessel und Admin-Token vom Client: 201, gleiche Werte zurueck, seq >= 0', async () => {
+      const body = groupBody();
+      const res = await postJson('groups', body);
+      expect(res.status).toBe(201);
+      const g = (await res.json()) as CreateGroupResponse;
+      createdGroups.push({ groupKey: g.groupKey, adminToken: g.adminToken });
+      expect(g).toEqual({ groupKey: body['groupKey'], adminToken: body['adminToken'], seq: 0 });
+    });
+
+    it('Anlegen wiederholen (verlorene Antwort) ist idempotent: gleiche Antwort, Anfangsdaten nur einmal', async () => {
+      const body = groupBody({ initial: [change(), change()] });
+      const first = await postJson('groups', body);
+      expect(first.status).toBe(201);
+      const g = (await first.json()) as CreateGroupResponse;
+      createdGroups.push({ groupKey: g.groupKey, adminToken: g.adminToken });
+      const again = await postJson('groups', body);
+      expect(again.status).toBe(201);
+      expect(await again.json()).toEqual(g);
+      expect((await pull(g.groupKey)).changes).toHaveLength(2);
+    });
+
+    it('vergebener Schluessel mit anderem Admin-Token -> 409 key_taken', async () => {
       const g = await createGroup();
-      expect(g.groupKey).toMatch(/^[0-9a-f]{32}$/);
-      expect(g.adminToken).toMatch(/^[0-9a-f]{32}$/);
-      expect(g.adminToken).not.toBe(g.groupKey);
-      expect(typeof g.seq).toBe('number');
-      expect(g.seq).toBeGreaterThanOrEqual(0);
+      const res = await postJson('groups', groupBody({ groupKey: g.groupKey }));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'key_taken' });
+    });
+
+    it('Schluessel oder Admin-Token nicht 32 Hex-Zeichen oder beide gleich -> 400 invalid_request', async () => {
+      const k = hex32();
+      for (const over of [{ groupKey: 'abc' }, { adminToken: k.toUpperCase() }, { groupKey: k, adminToken: k }, { groupKey: undefined }]) {
+        const res = await postJson('groups', groupBody(over));
+        expect({ over, status: res.status }).toEqual({ over, status: 400 });
+      }
+    });
+
+    it('payload kommt exakt zurueck, auch leere Objekte und Listen', async () => {
+      const payload = { a: {}, b: [], c: { d: {}, e: [{}] }, f: 'Grüße', g: 1.5, h: null };
+      const g = await createGroup();
+      await push(g.groupKey, [change({ payload }), change({ payload: {} })]);
+      const p = await pull(g.groupKey);
+      expect(p.changes.map((c) => c.payload)).toEqual([payload, {}]);
+    });
+
+    it('pull mit limit liefert Seiten: hasMore und seq der letzten gelieferten Aenderung', async () => {
+      const g = await createGroup([change(), change(), change()]);
+      const page1 = await pull(g.groupKey, 0, 2);
+      expect(page1.changes).toHaveLength(2);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.seq).toBe(page1.changes[1]!.seq);
+      const page2 = await pull(g.groupKey, page1.seq, 2);
+      expect(page2.changes).toHaveLength(1);
+      expect(page2.hasMore).toBe(false);
+      expect(page2.seq).toBe(3);
+      expect((await pull(g.groupKey)).hasMore).toBe(false);
     });
 
     it('initial-Aenderungen erscheinen bei pull(after=0) in aufsteigender seq', async () => {
@@ -231,14 +298,26 @@ suite('sync server contract', () => {
       const c = change();
       const g = await createGroup([c]);
       expect((await rotateGroup(g.groupKey, 'f'.repeat(32))).status).toBe(403);
-      const res = await rotateGroup(g.groupKey, g.adminToken);
+      const newKey = hex32();
+      const res = await rotateGroup(g.groupKey, g.adminToken, newKey);
       expect(res.status).toBe(200);
-      const { groupKey } = (await res.json()) as { groupKey: string };
-      expect(groupKey).toMatch(/^[0-9a-f]{32}$/);
-      expect(groupKey).not.toBe(g.groupKey);
-      createdGroups.push({ groupKey, adminToken: g.adminToken });
+      expect(await res.json()).toEqual({ groupKey: newKey });
+      createdGroups.push({ groupKey: newKey, adminToken: g.adminToken });
       expect((await api(`groups/${g.groupKey}/changes?after=0`)).status).toBe(404);
-      expect((await pull(groupKey)).changes.map((x) => x.entityId)).toEqual([c.entityId]);
+      expect((await pull(newKey)).changes.map((x) => x.entityId)).toEqual([c.entityId]);
+    });
+
+    it('rotate wiederholen (verlorene Antwort) -> 200 mit demselben Schluessel; anderer neuer Schluessel -> 404', async () => {
+      const g = await createGroup();
+      const newKey = hex32();
+      expect((await rotateGroup(g.groupKey, g.adminToken, newKey)).status).toBe(200);
+      createdGroups.push({ groupKey: newKey, adminToken: g.adminToken });
+      const again = await rotateGroup(g.groupKey, g.adminToken, newKey);
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual({ groupKey: newKey });
+      expect((await rotateGroup(g.groupKey, g.adminToken, hex32())).status).toBe(404);
+      expect((await rotateGroup(g.groupKey, 'f'.repeat(32), newKey)).status).toBe(404);
+      expect((await pull(newKey)).seq).toBe(0);
     });
 
     it('unbekannter Schluessel -> 404, Schluessel einer anderen Gruppe liefert nie fremde Daten', async () => {
@@ -279,11 +358,10 @@ suite('sync server contract', () => {
     });
 
     it('die Seite enthaelt keinen Gruppennamen und keine Daten', async () => {
-      const res = await postJson('groups', {
-        name: 'Geheim',
-        deviceName: 'Vertragstest',
-        initial: [change({ payload: { name: 'Spielerin Zebra' } })],
-      });
+      const res = await postJson(
+        'groups',
+        groupBody({ name: 'Geheim', initial: [change({ payload: { name: 'Spielerin Zebra' } })] }),
+      );
       expect(res.status).toBe(201);
       const g = (await res.json()) as CreateGroupResponse;
       createdGroups.push({ groupKey: g.groupKey, adminToken: g.adminToken });
@@ -317,7 +395,7 @@ suite('sync server contract', () => {
       const created = await api('groups', {
         method: 'POST',
         headers: { Origin: PAGES, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'Vertragstest', deviceName: 'Web', initial: [] }),
+        body: JSON.stringify(groupBody({ deviceName: 'Web' })),
       });
       expect(created.status).toBe(201);
       expect(created.headers.get('access-control-allow-origin')).toBe(PAGES);
@@ -405,6 +483,16 @@ suite('sync server contract', () => {
         expect(text).not.toMatch(NO_PHP_TEXT);
         expect(JSON.parse(text)).toHaveProperty('error');
       }
+    });
+
+    it('payload ueber 16 KB -> 413 limit_exceeded mit index', async () => {
+      const g = await createGroup();
+      const res = await postJson(`groups/${g.groupKey}/changes`, {
+        changes: [change(), change({ payload: { blob: 'x'.repeat(17 * 1024) } })],
+      });
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'limit_exceeded', index: 1 });
+      expect((await pull(g.groupKey)).changes).toHaveLength(0);
     });
 
     it('mehr als 20 Aenderungen in einem Request -> 413 limit_exceeded', async () => {
