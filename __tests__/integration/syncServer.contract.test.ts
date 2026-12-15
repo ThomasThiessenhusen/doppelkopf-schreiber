@@ -369,6 +369,26 @@ suite('sync server contract', () => {
       expect((await pull(g.groupKey)).changes).toHaveLength(50);
     }, 30000);
 
+    it('Spiel-Limit gilt auch beim Wiederherstellen eines geloeschten Spiels (101. lebendes Spiel -> 413)', async () => {
+      const g = await createGroup();
+      const sheetId = uid('s');
+      const games: ChangeInput[] = [];
+      for (let batch = 0; batch < 5; batch++) {
+        const chunk = Array.from({ length: 20 }, (_, i) => newGame(sheetId, batch * 20 + i + 1));
+        games.push(...chunk);
+        const r = await push(g.groupKey, chunk);
+        expect(r.results.every((x) => x.status === 'applied')).toBe(true);
+      }
+      const first = games[0]!;
+      await push(g.groupKey, [change({ kind: 'game', entityId: first.entityId, sheetId, baseVersion: 1, deleted: true, payload: null })]);
+      expect((await push(g.groupKey, [newGame(sheetId, 100)])).results[0]!.status).toBe('applied');
+      const revive = await postJson(`groups/${g.groupKey}/changes`, {
+        changes: [change({ kind: 'game', entityId: first.entityId, sheetId, baseVersion: 2, payload: { points: 1 } })],
+      });
+      expect(revive.status).toBe(413);
+      expect(await revive.json()).toEqual({ error: 'limit_exceeded', index: 0 });
+    }, 60000);
+
     (process.env.SYNC_TEST_RATELIMIT === '1' ? it : it.skip)(
       '310 Anfragen in einer Minute von einer IP -> mindestens eine 429 rate_limited',
       async () => {
