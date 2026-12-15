@@ -54,3 +54,6 @@ app-example
 
 # Playwright MCP: Browser-Artefakte (Snapshots, Logs, Downloads)
 .playwright-mcp/
+
+# Sync-Server: DB-Zugang liegt nur auf dem Server
+server/config.php

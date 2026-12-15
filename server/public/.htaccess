@@ -1,0 +1,12 @@
+RewriteEngine On
+
+# Der Admin-Token-Header soll sicher ankommen (manche Hoster entfernen ihn).
+SetEnvIf X-Admin-Token "(.+)" HTTP_X_ADMIN_TOKEN=$1
+
+# API: /api/v1/<route> -> api/v1/index.php?route=<route>
+RewriteRule ^api/v1/(.*)$ api/v1/index.php?route=$1 [QSA,L]
+
+# DB-Zugang nie ausliefern
+<Files "config.php">
+    Require all denied
+</Files>
