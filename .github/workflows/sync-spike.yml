@@ -2,7 +2,7 @@ name: Sync-Server Vertragstests
 
 # Laeuft nur von Hand (Actions -> "Sync-Server Vertragstests" -> Run workflow, oder: gh workflow run sync-spike.yml).
 # Prueft den echten Server auf Strato von ausserhalb des Firmennetzes.
-# Benoetigt das Repo-Secret SYNC_SPIKE_SECRET (= spike_secret aus server/config.php).
+# Der Dateiname stammt aus dem Hosting-Spike; er bleibt, damit vorhandene Aufrufe weiter funktionieren.
 
 on:
   workflow_dispatch:
@@ -11,6 +11,10 @@ on:
         description: Basis-URL des Sync-Servers
         required: true
         default: https://mein-naechster-urlaub.de
+      ratelimit:
+        description: Nur den Rate-Limit-Test ausfuehren (310 Anfragen; die IP ist danach eine Minute gesperrt)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,17 +39,13 @@ jobs:
       - name: Install
         run: npm ci
 
-      - name: Secret vorhanden?
-        env:
-          SYNC_SPIKE_SECRET: ${{ secrets.SYNC_SPIKE_SECRET }}
-        run: |
-          if [ -z "$SYNC_SPIKE_SECRET" ]; then
-            echo "::error::Repo-Secret SYNC_SPIKE_SECRET fehlt (gh secret set SYNC_SPIKE_SECRET)"
-            exit 1
-          fi
-
       - name: Vertragstests
         env:
           SYNC_BASE_URL: ${{ inputs.base_url }}
-          SYNC_SPIKE_SECRET: ${{ secrets.SYNC_SPIKE_SECRET }}
-        run: npx jest __tests__/integration/syncServer.contract.test.ts --verbose
+          RATELIMIT: ${{ inputs.ratelimit }}
+        run: |
+          if [ "$RATELIMIT" = "true" ]; then
+            SYNC_TEST_RATELIMIT=1 npx jest __tests__/integration/syncServer.contract.test.ts --verbose -t 'rate_limited'
+          else
+            npx jest __tests__/integration/syncServer.contract.test.ts --verbose
+          fi
