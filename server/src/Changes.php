@@ -37,9 +37,18 @@ final class Changes
      */
     public static function applyInTransaction(PDO $pdo, int $groupId, array $changes): array
     {
-        $st = $pdo->prepare('SELECT last_seq FROM `groups` WHERE id = ? FOR UPDATE');
+        // Unter der Sperre erneut pruefen: eine Loeschung zwischen resolve() und hier darf keine Daten mehr annehmen.
+        $st = $pdo->prepare('SELECT last_seq, deleted_at FROM `groups` WHERE id = ? FOR UPDATE');
         $st->execute([$groupId]);
-        $lastSeq = (int) $st->fetchColumn();
+        $group = $st->fetch();
+        $st->closeCursor();
+        if ($group === false) {
+            throw new HttpError(404, 'not_found');
+        }
+        if ($group['deleted_at'] !== null) {
+            throw new HttpError(410, 'gone');
+        }
+        $lastSeq = (int) $group['last_seq'];
 
         $findDup = $pdo->prepare('SELECT seq, version FROM changes WHERE group_id = ? AND client_change_id = ?');
         $findEntity = $pdo->prepare('SELECT version FROM entities WHERE group_id = ? AND kind = ? AND entity_id = ? FOR UPDATE');
