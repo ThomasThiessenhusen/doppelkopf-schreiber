@@ -1,0 +1,51 @@
+name: Sync-Server Vertragstests
+
+# Laeuft nur von Hand (Actions -> "Sync-Server Vertragstests" -> Run workflow, oder: gh workflow run sync-spike.yml).
+# Prueft den echten Server auf Strato von ausserhalb des Firmennetzes.
+# Benoetigt das Repo-Secret SYNC_SPIKE_SECRET (= spike_secret aus server/config.php).
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: Basis-URL des Sync-Servers
+        required: true
+        default: https://mein-naechster-urlaub.de
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-spike
+  cancel-in-progress: false
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Secret vorhanden?
+        env:
+          SYNC_SPIKE_SECRET: ${{ secrets.SYNC_SPIKE_SECRET }}
+        run: |
+          if [ -z "$SYNC_SPIKE_SECRET" ]; then
+            echo "::error::Repo-Secret SYNC_SPIKE_SECRET fehlt (gh secret set SYNC_SPIKE_SECRET)"
+            exit 1
+          fi
+
+      - name: Vertragstests
+        env:
+          SYNC_BASE_URL: ${{ inputs.base_url }}
+          SYNC_SPIKE_SECRET: ${{ secrets.SYNC_SPIKE_SECRET }}
+        run: npx jest __tests__/integration/syncServer.contract.test.ts --verbose
