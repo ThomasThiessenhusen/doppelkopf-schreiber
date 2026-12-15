@@ -113,3 +113,43 @@ Header `X-Admin-Token` kommt an, Rewrite `/api/v1/*`, 20 parallele Zaehler-Aufru
 
 Strato drosselt bei dieser Last nicht; ein Polling-Intervall von 3 s ist damit fuer den App-Client tragbar.
 Gemessen von einem GitHub-Runner (Rechenzentrum); Mobilfunk addiert eigene Latenz.
+
+## Naechste Schritte (Stand 2026-12-15)
+
+Der Server ist fertig, getestet und reviewt. Offen ist vor allem der App-Client.
+
+### 1. Plan fuer den App-Client schreiben
+
+Grundlage: [Spec](superpowers/specs/2026-12-10-gruppen-sync-design.md), Vertrag in
+[syncApiTypes.ts](../src/data/sync/syncApiTypes.ts), diese Doku. Inhalt laut Spec und Server-Plan:
+
+- **Sync-Schicht:** lokale Warteschlange fuer Aenderungen (offline weiter eintragen), Push in Paketen bis 20,
+  Polling etwa alle 3 s mit Backoff, Pull in Seiten (`hasMore`), Zustand "wartet auf Entscheidung".
+- **Gruppe teilen:** Schluessel und Admin-Token mit `expo-crypto` erzeugen (je 16 Zufallsbytes), Admin-Token
+  nur lokal speichern, Bestand als `initial` (bis 256 KB) plus weitere Pushes, Einladungslink und QR-Code.
+- **Beitreten:** Link einfuegen oder QR-Code scannen; in der Web-App `#join=<schluessel>` auswerten und danach
+  aus der Browser-History entfernen.
+- **Konflikte:** `number_taken` -> Dialog, danach mit NEUER `clientChangeId` (richtige Nummer oder
+  `forceAppend`); `version_conflict` -> neu laden und entscheiden.
+- **Fehlerfaelle:** 404 (Schluessel erneuert) und 410 (Gruppe geloescht) -> lokale Kopie behalten, als
+  "nicht mehr geteilt" markieren; 429 mit `Retry-After` beachten.
+- **Offen in der Spec:** Spieler-Zuordnung beim Beitritt (gleicher Name, verschiedene Geraete), Anzeigename.
+- **Web:** Sync auch im Browser (CORS ist am Server vorbereitet); im Firmennetz ist die Domain gesperrt.
+
+### 2. Zurueckgestellte Punkte aus dem Review (klein)
+
+- Wiederholtes `number_taken` liefert die damals gespeicherte Nummer, `duplicate` liefert keine Spielnummer.
+- ID-Spalten mit `_ci`-Kollation (bei UUIDs in Kleinbuchstaben unkritisch); besser `ascii_bin`.
+- Kein HTTP->HTTPS-Redirect und kein HSTS in der `.htaccess`.
+- Fehler-Handler beachtet `@`/`error_reporting()` nicht; `jsonOut` ohne `JSON_THROW_ON_ERROR`; 405 ohne `Allow`.
+- `HttpError` nach `src/` verschieben; `deviceName` beim Anlegen und `groups.name` werden nicht genutzt.
+- CI prueft die PHP-Syntax mit der Runner-Version statt PHP 8.4 (`shivammathur/setup-php`).
+- Spec nennt fuer einen erneuerten Schluessel 410/401, der Server liefert 404: Spec angleichen.
+- Testluecken: zwei Handys melden gleichzeitig "Spiel 1"; dieselbe `clientChangeId` zweimal in einer Anfrage.
+
+### 3. Aufraeumen
+
+- Workflow `sync-spike.yml` in `sync-contract.yml` umbenennen (Aufrufe in dieser Doku anpassen).
+- Strato: Tabelle `spike_counter`, Zeile `spike_secret` in `config.php`, alte WordPress-Dateien und deren
+  Datenbank; GitHub: Secret `SYNC_SPIKE_SECRET` und gemergte Branches.
+- Bevor echte Nutzer dazukommen: Vertragstests gegen eine eigene Test-Datenbank statt der produktiven.
