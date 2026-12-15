@@ -24,9 +24,32 @@ final class RateLimit
         $hits = (int) $st->fetchColumn();
 
         if (random_int(1, 100) === 1) {
-            $pdo->prepare('DELETE FROM rate_limit WHERE minute < ?')->execute([$minute - 5]);
+            // 2 Stunden aufheben: die Stundenzaehler von checkCreate liegen in derselben Tabelle.
+            $pdo->prepare('DELETE FROM rate_limit WHERE minute < ?')->execute([$minute - 120]);
         }
         if ($hits > self::PER_MINUTE) {
+            throw new HttpError(429, 'rate_limited');
+        }
+    }
+
+    /**
+     * Gruppe anlegen ist ohne Schluessel moeglich: eigenes, viel engeres Limit je IP und Stunde
+     * (config create_per_hour, Standard 60), damit niemand den Speicher mit Gruppen fuellt.
+     */
+    public static function checkCreate(string $ip): void
+    {
+        $limit = Db::setting('create_per_hour', 60);
+        $limit = is_int($limit) && $limit > 0 ? $limit : 60;
+        $pdo = Db::pdo();
+        $hourStart = intdiv(time(), 3600) * 60; // in Minuten, damit die Aufraeumregel passt
+        $ipHash = hash_hmac('sha256', 'create|' . self::bucket($ip), Db::ipHashKey());
+        $pdo->prepare(
+            'INSERT INTO rate_limit (ip_hash, minute, hits) VALUES (?, ?, 1)
+             ON DUPLICATE KEY UPDATE hits = hits + 1'
+        )->execute([$ipHash, $hourStart]);
+        $st = $pdo->prepare('SELECT hits FROM rate_limit WHERE ip_hash = ? AND minute = ?');
+        $st->execute([$ipHash, $hourStart]);
+        if ((int) $st->fetchColumn() > $limit) {
             throw new HttpError(429, 'rate_limited');
         }
     }

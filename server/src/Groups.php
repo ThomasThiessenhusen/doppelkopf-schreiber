@@ -5,21 +5,27 @@ declare(strict_types=1);
 final class Groups
 {
     /**
-     * Legt eine Gruppe an und wendet die Anfangs-Aenderungen an (eine Transaktion).
+     * Legt eine Gruppe mit vom Client erzeugtem Schluessel und Admin-Token an und wendet die
+     * Anfangs-Aenderungen an (eine Transaktion). Wiederholbar: gibt es den Schluessel schon mit
+     * demselben Admin-Token, kommt dieselbe Antwort (Anfangsdaten nicht erneut); mit anderem
+     * Token 409 key_taken, geloescht 410.
      *
      * @param mixed $initial Body-Feld `initial` (wird geprueft)
      * @return array{groupKey:string,adminToken:string,seq:int}
      */
-    public static function create(string $name, string $deviceName, mixed $initial): array
+    public static function create(string $key, string $admin, string $name, string $deviceName, mixed $initial): array
     {
         $name = trim($name);
-        if ($name === '' || self::len($name) > 100 || trim($deviceName) === '' || self::len($deviceName) > 40) {
+        if (!self::isKey($key) || !self::isKey($admin) || $key === $admin
+            || $name === '' || self::len($name) > 100 || trim($deviceName) === '' || self::len($deviceName) > 40) {
             throw new HttpError(400, 'invalid_request');
         }
         $changes = Changes::validateAll($initial);
 
-        $key = bin2hex(random_bytes(16));
-        $admin = bin2hex(random_bytes(16));
+        $existing = self::existing($key, $admin);
+        if ($existing !== null) {
+            return $existing;
+        }
         $pdo = Db::pdo();
         $pdo->beginTransaction();
         try {
@@ -29,11 +35,41 @@ final class Groups
             $groupId = (int) $pdo->lastInsertId();
             $result = Changes::applyInTransaction($pdo, $groupId, $changes);
             $pdo->commit();
+        } catch (PDOException $e) {
+            $pdo->rollBack();
+            // Gleichzeitige Wiederholung hat die Gruppe eben angelegt: wie eine Wiederholung behandeln.
+            if ($e->getCode() === '23000') {
+                return self::existing($key, $admin) ?? throw new HttpError(409, 'key_taken');
+            }
+            throw $e;
         } catch (Throwable $e) {
             $pdo->rollBack();
             throw $e;
         }
         return ['groupKey' => $key, 'adminToken' => $admin, 'seq' => $result['seq']];
+    }
+
+    /** @return array{groupKey:string,adminToken:string,seq:int}|null Antwort fuer eine Wiederholung, null wenn frei */
+    private static function existing(string $key, string $admin): ?array
+    {
+        $st = Db::pdo()->prepare('SELECT admin_hash, last_seq, deleted_at FROM `groups` WHERE key_hash = ?');
+        $st->execute([hash('sha256', $key)]);
+        $row = $st->fetch();
+        if ($row === false) {
+            return null;
+        }
+        if (!hash_equals((string) $row['admin_hash'], hash('sha256', $admin))) {
+            throw new HttpError(409, 'key_taken');
+        }
+        if ($row['deleted_at'] !== null) {
+            throw new HttpError(410, 'gone');
+        }
+        return ['groupKey' => $key, 'adminToken' => $admin, 'seq' => (int) $row['last_seq']];
+    }
+
+    private static function isKey(string $s): bool
+    {
+        return preg_match('/^[0-9a-f]{32}$/', $s) === 1;
     }
 
     /**
@@ -88,12 +124,39 @@ final class Groups
         }
     }
 
-    /** Erzeugt einen neuen Gruppenschluessel; der alte liefert danach 404. Daten bleiben erhalten. */
-    public static function rotate(int $groupId): string
+    /**
+     * Ersetzt den Gruppenschluessel durch den vom Client erzeugten neuen; der alte liefert danach 404,
+     * die Daten bleiben. Wiederholbar: ist der alte Schluessel schon ersetzt und gehoert der neue
+     * zu einer Gruppe mit diesem Admin-Token, ist das Erfolg. Sonst 404 (verraet nichts).
+     */
+    public static function rotate(string $oldKey, string $newKey, ?string $token): string
     {
-        $key = bin2hex(random_bytes(16));
-        Db::pdo()->prepare('UPDATE `groups` SET key_hash = ? WHERE id = ?')->execute([hash('sha256', $key), $groupId]);
-        return $key;
+        if (!self::isKey($newKey) || $newKey === $oldKey) {
+            throw new HttpError(400, 'invalid_request');
+        }
+        try {
+            $group = self::resolve($oldKey);
+        } catch (HttpError $e) {
+            if ($e->status !== 404) {
+                throw $e;
+            }
+            $done = self::resolve($newKey); // 404/410, wenn es keine Wiederholung ist
+            if ($token === null || !hash_equals($done['admin_hash'], hash('sha256', $token))) {
+                throw new HttpError(404, 'not_found');
+            }
+            return $newKey;
+        }
+        self::requireAdmin($group, $token);
+        try {
+            Db::pdo()->prepare('UPDATE `groups` SET key_hash = ? WHERE id = ?')
+                ->execute([hash('sha256', $newKey), $group['id']]);
+        } catch (PDOException $e) {
+            if ($e->getCode() === '23000') {
+                throw new HttpError(409, 'key_taken');
+            }
+            throw $e;
+        }
+        return $newKey;
     }
 
     private static function len(string $s): int

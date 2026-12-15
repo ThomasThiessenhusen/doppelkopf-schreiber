@@ -54,11 +54,11 @@ Die Tests legen Testgruppen an und loeschen sie am Ende wieder (die Zeilen bleib
 
 | Methode und Pfad | Zweck | Antwort |
 |---|---|---|
-| `POST /api/v1/groups` | Gruppe anlegen (`name`, `deviceName`, `initial`) | 201 `groupKey`, `adminToken`, `seq` |
+| `POST /api/v1/groups` | Gruppe anlegen (`groupKey`, `adminToken` vom Client, `name`, `deviceName`, `initial`); wiederholbar | 201 `groupKey`, `adminToken`, `seq`; 409 `key_taken` |
 | `POST /api/v1/groups/{key}/changes` | Aenderungen senden (`changes`, hoechstens 20) | 200 `seq`, `results` |
-| `GET /api/v1/groups/{key}/changes?after=N` | Aenderungen mit `seq > N` lesen | 200 `seq`, `changes` |
+| `GET /api/v1/groups/{key}/changes?after=N&limit=L` | Aenderungen mit `seq > N` lesen, hoechstens L (1..500, Standard 500) | 200 `seq`, `changes`, `hasMore` |
 | `DELETE /api/v1/groups/{key}` + `X-Admin-Token` | Gruppe loeschen, Inhalte entfernen | 204, danach 410 |
-| `POST /api/v1/groups/{key}/rotate` + `X-Admin-Token` | neuen Schluessel erzeugen | 200 `groupKey`, alter Schluessel 404 |
+| `POST /api/v1/groups/{key}/rotate` + `X-Admin-Token` | Schluessel durch `groupKey` aus dem Body ersetzen; wiederholbar | 200 `groupKey`, alter Schluessel 404 |
 | `GET /g/{key}` | Landingpage fuer Einladungslinks | HTML, ohne Gruppendaten |
 
 Status je Aenderung: `applied`, `duplicate` (gleiche `clientChangeId` schon verarbeitet), `version_conflict`
@@ -71,6 +71,8 @@ Fehler kommen immer als JSON `{ "error": "..." }`: 400 `invalid_json` / `invalid
 
 ## Schluessel und Admin-Token
 
+- **Erzeugt vom Client** (je 16 Zufallsbytes, 32 Hex-Zeichen). Dadurch sind Anlegen und Erneuern nach einer
+  verlorenen Antwort einfach wiederholbar: gleiche Werte = gleiche Antwort, nichts doppelt.
 - **Gruppenschluessel** (32 Hex-Zeichen) steckt im Einladungslink und gibt Lesen und Schreiben. Wer ihn
   weitergibt, gibt Schreibrechte weiter.
 - **Admin-Token** bekommt nur, wer die Gruppe anlegt. Er erlaubt Loeschen und Schluessel erneuern.
@@ -79,9 +81,11 @@ Fehler kommen immer als JSON `{ "error": "..." }`: 400 `invalid_json` / `invalid
 
 ## Limits
 
-20 Aenderungen je Anfrage, 50 Boegen je Gruppe, 100 Spiele je Bogen, 6000 Eintraege je Gruppe
-(inkl. geloeschter), 256 KB je Anfrage, 300 Anfragen je Minute und IP (IPv6 je /64). Die Limits gelten auch
-beim Wiederherstellen und Verschieben von Eintraegen.
+20 Aenderungen je Anfrage, 16 KB je Payload, 50 Boegen je Gruppe, 100 Spiele je Bogen, 6000 Eintraege je
+Gruppe (inkl. geloeschter), 20000 Aenderungen im Protokoll je Gruppe, 256 KB je Anfrage, 500 Aenderungen je
+Pull (danach `hasMore`), 300 Anfragen je Minute und IP (IPv6 je /64), 60 neue Gruppen je Stunde und IP
+(`create_per_hour` in `config.php`). Die Limits gelten auch beim Wiederherstellen und Verschieben von Eintraegen.
+Payloads kommen exakt zurueck, wie sie gesendet wurden (auch leere Objekte).
 
 ## Web-App (GitHub Pages)
 
@@ -96,4 +100,4 @@ Server von GitHub nicht; die Web-App wertet es im Folgeplan aus.
 **Go** am 2026-12-15 (Workflow-Lauf 49532656492, 4 von 4 gruen): HTTPS, PHP 8.4, PDO zu MariaDB,
 Header `X-Admin-Token` kommt an, Rewrite `/api/v1/*`, 20 parallele Zaehler-Aufrufe lueckenlos.
 `spike.php` ist aus dem Repo entfernt und muss auch auf dem Server geloescht sein (ein Test prueft 404).
-Offen geblieben: Lastmessung ueber 5 Minuten (Task 1, Step 7).
+Offen geblieben: Lastmessung ueber 5 Minuten (Task 1, Step 7). **Tor vor der Freigabe** laut Spec.

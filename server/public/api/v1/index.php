@@ -84,7 +84,11 @@ function applyCors(string $method): void
     }
 }
 
-/** Liest den JSON-Body (Objekt oder Array). 413 bei > 256 KB, 400 bei ungueltigem JSON. */
+/**
+ * Liest den JSON-Body. 413 bei > 256 KB, 400 bei ungueltigem JSON.
+ * Objekte bleiben unterhalb der obersten Ebene stdClass, damit `{}` nicht zu `[]` wird
+ * (Payloads kommen exakt so zurueck, wie sie gesendet wurden).
+ */
 function readJsonBody(): array
 {
     $declared = (int) ($_SERVER['CONTENT_LENGTH'] ?? 0);
@@ -99,9 +103,12 @@ function readJsonBody(): array
         throw new HttpError(413, 'payload_too_large');
     }
     try {
-        $data = json_decode($raw, true, 64, JSON_THROW_ON_ERROR);
+        $data = json_decode($raw, false, 64, JSON_THROW_ON_ERROR);
     } catch (JsonException) {
         throw new HttpError(400, 'invalid_json');
+    }
+    if ($data instanceof stdClass) {
+        return (array) $data;
     }
     if (!is_array($data)) {
         throw new HttpError(400, 'invalid_json');
@@ -125,18 +132,20 @@ function routes(): array
             noContent();
         }],
         ['POST', '#^groups/([0-9a-f]{32})/rotate$#', static function (array $p): never {
-            $group = Groups::resolve($p[1]);
-            Groups::requireAdmin($group, adminToken());
-            jsonOut(200, ['groupKey' => Groups::rotate($group['id'])]);
-        }],
-        ['POST', '#^groups$#', static function (): never {
             $b = readJsonBody();
-            $name = $b['name'] ?? null;
-            $device = $b['deviceName'] ?? null;
-            if (!is_string($name) || !is_string($device)) {
+            $newKey = $b['groupKey'] ?? null;
+            if (!is_string($newKey)) {
                 throw new HttpError(400, 'invalid_request');
             }
-            jsonOut(201, Groups::create($name, $device, $b['initial'] ?? []));
+            jsonOut(200, ['groupKey' => Groups::rotate($p[1], $newKey, adminToken())]);
+        }],
+        ['POST', '#^groups$#', static function (): never {
+            RateLimit::checkCreate((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+            $b = readJsonBody();
+            $s = static fn (string $f): string => is_string($b[$f] ?? null)
+                ? $b[$f]
+                : throw new HttpError(400, 'invalid_request');
+            jsonOut(201, Groups::create($s('groupKey'), $s('adminToken'), $s('name'), $s('deviceName'), $b['initial'] ?? []));
         }],
         ['POST', $changesPath, static function (array $p): never {
             $group = Groups::resolve($p[1]);
@@ -149,7 +158,11 @@ function routes(): array
             if (!is_string($after) || preg_match('/^\d{1,15}$/', $after) !== 1) {
                 throw new HttpError(400, 'invalid_request');
             }
-            jsonOut(200, Changes::pull($group['id'], (int) $after));
+            $limit = $_GET['limit'] ?? (string) Changes::MAX_PULL;
+            if (!is_string($limit) || preg_match('/^\d{1,3}$/', $limit) !== 1 || (int) $limit < 1 || (int) $limit > Changes::MAX_PULL) {
+                throw new HttpError(400, 'invalid_request');
+            }
+            jsonOut(200, Changes::pull($group['id'], (int) $after, (int) $limit));
         }],
     ];
 }
