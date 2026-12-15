@@ -42,4 +42,14 @@ Go, wenn alle vier Spike-Tests gruen sind. Sonst stoppen und klaeren.
 
 ## Spike-Ergebnis
 
-_Vertragstests noch nicht ausgefuehrt_
+**Go** (2026-12-15). Vertragstests per Workflow `.github/workflows/sync-spike.yml` (GitHub Actions, ausserhalb des
+Firmennetzes), Lauf 49532656492, 4 von 4 gruen:
+
+- HTTPS, PHP 8.4, PDO-Verbindung zu MariaDB, Header `X-Admin-Token` kommt an
+- `spike.php` ohne Geheimnis -> 403 ohne Details
+- Rewrite `/api/v1/*` erreicht `api/v1/index.php`
+- 20 parallele Zaehler-Aufrufe -> 20 verschiedene, lueckenlose Werte
+
+Offen aus Task 1: Messung der Request-Limits (Step 7, 5 Minuten Dauerlast).
+
+Erneut ausfuehren: `gh workflow run sync-spike.yml` (Repo-Secret `SYNC_SPIKE_SECRET` = `spike_secret` aus `config.php`).
