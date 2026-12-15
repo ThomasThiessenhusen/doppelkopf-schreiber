@@ -14,6 +14,8 @@ final class Changes
     public const MAX_CHANGES_PER_REQUEST = 20;
     public const MAX_SHEETS_PER_GROUP = 50;
     public const MAX_GAMES_PER_SHEET = 100;
+    /** Alle Entitaeten einer Gruppe inkl. Tombstones: begrenzt Wachstum durch Anlegen und Loeschen im Kreis. */
+    public const MAX_ENTITIES_PER_GROUP = 6000;
 
     /**
      * @param mixed $changes Body-Feld `changes` (wird geprueft)
@@ -59,7 +61,10 @@ final class Changes
         $lastSeq = (int) $group['last_seq'];
 
         $findDup = $pdo->prepare('SELECT seq, version FROM changes WHERE group_id = ? AND client_change_id = ?');
-        $findEntity = $pdo->prepare('SELECT version FROM entities WHERE group_id = ? AND kind = ? AND entity_id = ? FOR UPDATE');
+        $findEntity = $pdo->prepare(
+            'SELECT version, deleted, sheet_id FROM entities WHERE group_id = ? AND kind = ? AND entity_id = ? FOR UPDATE'
+        );
+        $countEntities = $pdo->prepare('SELECT COUNT(*) FROM entities WHERE group_id = ?');
         $insertEntity = $pdo->prepare(
             'INSERT INTO entities (group_id, kind, entity_id, sheet_id, version, deleted, payload, first_seq, last_seq)
              VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)'
@@ -105,9 +110,12 @@ final class Changes
             }
 
             $findEntity->execute([$groupId, $c['kind'], $c['entityId']]);
-            $current = $findEntity->fetchColumn();
+            $current = $findEntity->fetch();
             $findEntity->closeCursor();
-            $currentVersion = $current === false ? 0 : (int) $current;
+            $currentVersion = $current === false ? 0 : (int) $current['version'];
+            // Wird die Entitaet durch diese Aenderung (wieder) lebendig bzw. wechselt ein Spiel den Bogen?
+            $wasLive = $current !== false && !(bool) $current['deleted'];
+            $becomesLive = !$c['deleted'] && (!$wasLive || $current['sheet_id'] !== $c['sheetId']);
             if ($c['baseVersion'] !== $currentVersion) {
                 $results[] = self::result($c, 'version_conflict', null, $currentVersion);
                 continue;
@@ -130,7 +138,26 @@ final class Changes
                 }
             }
 
-            if ($c['kind'] === 'sheet' && $currentVersion === 0) {
+            if ($currentVersion === 0) {
+                $countEntities->execute([$groupId]);
+                $entities = (int) $countEntities->fetchColumn();
+                $countEntities->closeCursor();
+                if ($entities >= self::MAX_ENTITIES_PER_GROUP) {
+                    throw new HttpError(413, 'limit_exceeded', ['index' => $index]);
+                }
+            }
+
+            // Wiederhergestelltes oder verschobenes Spiel: Limit im Zielbogen pruefen (neue Spiele oben).
+            if ($c['kind'] === 'game' && $currentVersion > 0 && $becomesLive) {
+                $countGames->execute([$groupId, $c['sheetId']]);
+                $games = (int) $countGames->fetchColumn();
+                $countGames->closeCursor();
+                if ($games >= self::MAX_GAMES_PER_SHEET) {
+                    throw new HttpError(413, 'limit_exceeded', ['index' => $index]);
+                }
+            }
+
+            if ($c['kind'] === 'sheet' && $becomesLive) {
                 $countSheets->execute([$groupId]);
                 $sheets = (int) $countSheets->fetchColumn();
                 $countSheets->closeCursor();

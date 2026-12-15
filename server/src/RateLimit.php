@@ -14,7 +14,7 @@ final class RateLimit
     {
         $pdo = Db::pdo();
         $minute = intdiv(time(), 60);
-        $ipHash = hash_hmac('sha256', $ip, Db::ipHashKey());
+        $ipHash = hash_hmac('sha256', self::bucket($ip), Db::ipHashKey());
         $pdo->prepare(
             'INSERT INTO rate_limit (ip_hash, minute, hits) VALUES (?, ?, 1)
              ON DUPLICATE KEY UPDATE hits = hits + 1'
@@ -29,5 +29,23 @@ final class RateLimit
         if ($hits > self::PER_MINUTE) {
             throw new HttpError(429, 'rate_limited');
         }
+    }
+
+    /** IPv4 einzeln, IPv6 nach /64-Praefix: ein Anschluss hat meist ein ganzes /64 und koennte sonst rotieren. */
+    private static function bucket(string $ip): string
+    {
+        // Ohne @: der Fehler-Handler des Routers macht jede Warnung zu einer Exception.
+        $bin = filter_var($ip, FILTER_VALIDATE_IP) === false ? false : inet_pton($ip);
+        if ($bin === false) {
+            return $ip;
+        }
+        if (strlen($bin) === 16) {
+            // IPv4-gemappte IPv6-Adresse (::ffff:a.b.c.d) wie IPv4 behandeln
+            if (str_starts_with($bin, str_repeat("\0", 10) . "\xff\xff")) {
+                return 'v4:' . bin2hex(substr($bin, 12));
+            }
+            return 'v6:' . bin2hex(substr($bin, 0, 8));
+        }
+        return 'v4:' . bin2hex($bin);
     }
 }
