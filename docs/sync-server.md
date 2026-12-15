@@ -29,6 +29,17 @@ Plan: [plans/2026-12-10-gruppen-sync-server.md](superpowers/plans/2026-12-10-gru
 
 Go, wenn alle vier Spike-Tests gruen sind. Sonst stoppen und klaeren.
 
+## Hosting-Einrichtung (Stand 2026-12-15)
+
+- Ziel der Domain `mein-naechster-urlaub.de` im Strato-Kundenbereich: Ordner `/spike`
+  (vorher `/STRATO-apps/wordpress_01/app`, die Standard-WordPress-Installation; deren Dateien liegen noch dort, ohne Ziel).
+- Webroot `/spike/` enthaelt den Inhalt von `server/public/`; `config.php` liegt im Hauptverzeichnis daneben.
+- SSL-Zertifikat des Pakets gilt fuer die Hauptdomain (SSL Labs: Note A, IPv4 und IPv6). Einer Subdomain liess es sich
+  nicht zuweisen, daher keine Subdomain.
+- Gepruefte Antwort: `https://mein-naechster-urlaub.de/spike.php?action=info` ohne Header -> `{"error":"forbidden"}`.
+- Das Firmennetz sperrt die Domain (Kategorie "parked", HTTPS wird abgebrochen): Tests von ausserhalb ausfuehren,
+  z. B. auf dem Mac.
+
 ## Spike-Ergebnis
 
-_noch nicht ausgefuehrt_
+_Vertragstests noch nicht ausgefuehrt_
