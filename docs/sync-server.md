@@ -45,6 +45,7 @@ ohne `SYNC_BASE_URL` uebersprungen. Das Firmennetz sperrt die Domain, deshalb la
 gh workflow run sync-spike.yml                      # alle Tests, Branch main
 gh workflow run sync-spike.yml --ref <branch>       # Stand eines Branches
 gh workflow run sync-spike.yml -f ratelimit=true    # nur Rate-Limit (IP danach 1 Minute gesperrt)
+gh workflow run sync-spike.yml -f loadtest=true     # nur Lasttest (5 Minuten, Ergebnis-Zeile LOADTEST im Log)
 ```
 
 Ausserhalb des Firmennetzes geht es auch lokal: `SYNC_BASE_URL=https://mein-naechster-urlaub.de npx jest syncServer`.
@@ -100,4 +101,15 @@ Server von GitHub nicht; die Web-App wertet es im Folgeplan aus.
 **Go** am 2026-12-15 (Workflow-Lauf 49532656492, 4 von 4 gruen): HTTPS, PHP 8.4, PDO zu MariaDB,
 Header `X-Admin-Token` kommt an, Rewrite `/api/v1/*`, 20 parallele Zaehler-Aufrufe lueckenlos.
 `spike.php` ist aus dem Repo entfernt und muss auch auf dem Server geloescht sein (ein Test prueft 404).
-Offen geblieben: Lastmessung ueber 5 Minuten (Task 1, Step 7). **Tor vor der Freigabe** laut Spec.
+
+## Lasttest (Task 1, Step 7)
+
+**Bestanden** am 2026-12-15 (Workflow-Lauf 49595873161): 5 Clients, 5 Minuten, je eine Anfrage alle 3 s
+(jede 10. ein Push), von einer IP.
+
+| Anfragen | Fehler | p50 | p95 | Maximum |
+|---|---|---|---|---|
+| 501 | 0 (0 %) | 131 ms | 149 ms | 502 ms |
+
+Strato drosselt bei dieser Last nicht; ein Polling-Intervall von 3 s ist damit fuer den App-Client tragbar.
+Gemessen von einem GitHub-Runner (Rechenzentrum); Mobilfunk addiert eigene Latenz.
