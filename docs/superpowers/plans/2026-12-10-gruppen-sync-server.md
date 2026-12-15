@@ -76,7 +76,7 @@ Manuelle Schritte sind mit **[Thomas]** markiert (Zugang zu Strato noetig).
 
 Run: `SYNC_BASE_URL=https://mein-naechster-urlaub.de npx jest __tests__/integration/syncServer.contract.test.ts` (PowerShell: `$env:SYNC_BASE_URL=...`)
 Expected: PASS. **Go**, wenn alles gruen; **No-Go** (Plan stoppen, mit Thomas klaeren), wenn MariaDB, Rewrite, Header oder Zaehler scheitern.
-- [ ] **Step 7: Request-Limits messen:** 5 Minuten lang alle 3 s von 5 parallelen Clients `GET` ausfuehren; Ergebnis (Fehlerrate, Latenz) in `docs/sync-server.md` notieren. Bei Fehlern > 1 % Polling-Intervall im Folgeplan anheben.
+- [x] **Step 7: Request-Limits messen:** 5 Minuten lang alle 3 s von 5 parallelen Clients `GET` ausfuehren; Ergebnis (Fehlerrate, Latenz) in `docs/sync-server.md` notieren. Bei Fehlern > 1 % Polling-Intervall im Folgeplan anheben. **Erledigt 2026-12-15:** 501 Anfragen, 0 Fehler, p95 149 ms (Workflow-Eingabe `loadtest`).
 - [ ] **Step 8: Commit** `docs(sync): Hosting-Spike und Ergebnis` (Spike-Dateien, Test, Doku).
 
 ---
