@@ -29,12 +29,6 @@ suite('sync server contract', () => {
       expect(JSON.stringify(await res.json())).not.toMatch(/8\.4|MariaDB/);
     });
 
-    it('rewrite /api/v1/* erreicht index.php', async () => {
-      const res = await fetch(`${BASE}/api/v1/ping`);
-      const body = (await res.json()) as Record<string, unknown>;
-      expect(body['rewrite']).toBe(true);
-    });
-
     it('20 parallele Zaehler-Aufrufe liefern 20 verschiedene, lueckenlose Werte', async () => {
       const results = await Promise.all(
         Array.from({ length: 20 }, async () => {
@@ -47,6 +41,15 @@ suite('sync server contract', () => {
       const sorted = [...results].sort((a, b) => a - b);
       const first = sorted[0]!;
       expect(sorted).toEqual(Array.from({ length: 20 }, (_, i) => first + i));
+    });
+  });
+
+  describe('api', () => {
+    it('unbekannte Route liefert 404 mit JSON {error}', async () => {
+      const res = await fetch(`${BASE}/api/v1/nope`);
+      expect(res.status).toBe(404);
+      expect(res.headers.get('content-type') ?? '').toMatch(/application\/json/);
+      expect(await res.json()).toEqual({ error: 'not_found' });
     });
   });
 });
