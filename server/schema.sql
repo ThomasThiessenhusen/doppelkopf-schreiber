@@ -45,6 +45,18 @@ CREATE TABLE IF NOT EXISTS changes (
   CONSTRAINT fk_changes_group FOREIGN KEY (group_id) REFERENCES `groups` (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Abgelehnte Aenderungen (z. B. number_taken): eine Wiederholung mit derselben clientChangeId liefert
+-- dasselbe Ergebnis, ohne eine seq zu belegen.
+CREATE TABLE IF NOT EXISTS rejected (
+  group_id             BIGINT UNSIGNED NOT NULL,
+  client_change_id     VARCHAR(64)     NOT NULL,
+  status               VARCHAR(20)     NOT NULL,
+  current_game_number  INT UNSIGNED        NULL,
+  at                   DATETIME        NOT NULL,
+  PRIMARY KEY (group_id, client_change_id),
+  CONSTRAINT fk_rejected_group FOREIGN KEY (group_id) REFERENCES `groups` (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS rate_limit (
   ip_hash  CHAR(64)     NOT NULL COMMENT 'SHA-256 der IP, nie die IP selbst',
   minute   INT UNSIGNED NOT NULL COMMENT 'Unix-Zeit / 60',

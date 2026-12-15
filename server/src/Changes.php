@@ -55,6 +55,16 @@ final class Changes
             'INSERT INTO changes (group_id, seq, client_change_id, kind, entity_id, sheet_id, version, deleted, payload, device_name, at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())'
         );
+        $findRejected = $pdo->prepare(
+            'SELECT status, current_game_number FROM rejected WHERE group_id = ? AND client_change_id = ?'
+        );
+        $insertRejected = $pdo->prepare(
+            'INSERT INTO rejected (group_id, client_change_id, status, current_game_number, at)
+             VALUES (?, ?, ?, ?, UTC_TIMESTAMP())'
+        );
+        $countGames = $pdo->prepare(
+            "SELECT COUNT(*) FROM entities WHERE group_id = ? AND kind = 'game' AND sheet_id = ? AND deleted = 0"
+        );
 
         $results = [];
         foreach ($changes as $c) {
@@ -65,6 +75,14 @@ final class Changes
                 $results[] = self::result($c, 'duplicate', (int) $dup['seq'], (int) $dup['version']);
                 continue;
             }
+            // Frueher abgelehnt (number_taken): dasselbe Ergebnis wieder, ohne etwas anzulegen.
+            $findRejected->execute([$groupId, $c['clientChangeId']]);
+            $rej = $findRejected->fetch();
+            $findRejected->closeCursor();
+            if ($rej !== false) {
+                $results[] = self::result($c, (string) $rej['status'], null, null, (int) $rej['current_game_number']);
+                continue;
+            }
 
             $findEntity->execute([$groupId, $c['kind'], $c['entityId']]);
             $current = $findEntity->fetchColumn();
@@ -73,6 +91,20 @@ final class Changes
             if ($c['baseVersion'] !== $currentVersion) {
                 $results[] = self::result($c, 'version_conflict', null, $currentVersion);
                 continue;
+            }
+
+            // Neues Spiel: Nummer = Anzahl nicht geloeschter Spiele im Bogen + 1 (Tombstones belegen keine Nummer).
+            // Die Gruppenzeile ist gesperrt, zwei gleichzeitige "Spiel 7" koennen also nicht beide durchgehen.
+            $gameNumber = null;
+            if ($c['kind'] === 'game' && $currentVersion === 0) {
+                $countGames->execute([$groupId, $c['sheetId']]);
+                $gameNumber = (int) $countGames->fetchColumn() + 1;
+                $countGames->closeCursor();
+                if (!$c['forceAppend'] && $c['expectedGameNumber'] !== $gameNumber) {
+                    $insertRejected->execute([$groupId, $c['clientChangeId'], 'number_taken', $gameNumber]);
+                    $results[] = self::result($c, 'number_taken', null, null, $gameNumber);
+                    continue;
+                }
             }
 
             $seq = ++$lastSeq;
@@ -88,7 +120,7 @@ final class Changes
                 $groupId, $seq, $c['clientChangeId'], $c['kind'], $c['entityId'], $c['sheetId'],
                 $version, $deleted, $payload, $c['deviceName'],
             ]);
-            $results[] = self::result($c, 'applied', $seq, $version);
+            $results[] = self::result($c, 'applied', $seq, $version, $gameNumber);
         }
 
         $pdo->prepare('UPDATE `groups` SET last_seq = ? WHERE id = ?')->execute([$lastSeq, $groupId]);
@@ -166,6 +198,9 @@ final class Changes
             && is_bool($c['deleted'] ?? false)
             && ($payload === null || is_array($payload))
             && is_string($device) && trim($device) !== ''
+            // Spiele gehoeren zu einem Bogen; ein neues Spiel nennt seine erwartete Nummer oder haengt bewusst an.
+            && ($kind !== 'game' || $sheetId !== null)
+            && ($kind !== 'game' || $c['baseVersion'] !== 0 || $expected !== null || ($c['forceAppend'] ?? false) === true)
             && (function_exists('mb_strlen') ? mb_strlen($device, 'UTF-8') : strlen($device)) <= 40;
         if (!$ok) {
             throw $bad();
@@ -185,14 +220,14 @@ final class Changes
     }
 
     /** @return array<string,mixed> */
-    private static function result(array $c, string $status, ?int $seq, ?int $version): array
+    private static function result(array $c, string $status, ?int $seq, ?int $version, ?int $gameNumber = null): array
     {
         return [
             'clientChangeId' => $c['clientChangeId'],
             'status' => $status,
             'seq' => $seq,
             'version' => $version,
-            'currentGameNumber' => null,
+            'currentGameNumber' => $gameNumber,
         ];
     }
 }

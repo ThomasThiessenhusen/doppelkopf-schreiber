@@ -63,6 +63,39 @@ final class Groups
         ];
     }
 
+    /** 403, wenn der Admin-Token fehlt oder nicht passt (Vergleich in konstanter Zeit). */
+    public static function requireAdmin(array $group, ?string $token): void
+    {
+        if ($token === null || $token === '' || !hash_equals($group['admin_hash'], hash('sha256', $token))) {
+            throw new HttpError(403, 'forbidden');
+        }
+    }
+
+    /** Markiert die Gruppe als geloescht (danach 410) und entfernt alle Inhalte (Namen, Payloads, Geraetenamen). */
+    public static function delete(int $groupId): void
+    {
+        $pdo = Db::pdo();
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare("UPDATE `groups` SET deleted_at = UTC_TIMESTAMP(), name = '' WHERE id = ?")->execute([$groupId]);
+            $pdo->prepare('UPDATE entities SET payload = NULL WHERE group_id = ?')->execute([$groupId]);
+            $pdo->prepare("UPDATE changes SET payload = NULL, device_name = '' WHERE group_id = ?")->execute([$groupId]);
+            $pdo->prepare('DELETE FROM rejected WHERE group_id = ?')->execute([$groupId]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    /** Erzeugt einen neuen Gruppenschluessel; der alte liefert danach 404. Daten bleiben erhalten. */
+    public static function rotate(int $groupId): string
+    {
+        $key = bin2hex(random_bytes(16));
+        Db::pdo()->prepare('UPDATE `groups` SET key_hash = ? WHERE id = ?')->execute([hash('sha256', $key), $groupId]);
+        return $key;
+    }
+
     private static function len(string $s): int
     {
         return function_exists('mb_strlen') ? mb_strlen($s, 'UTF-8') : strlen($s);

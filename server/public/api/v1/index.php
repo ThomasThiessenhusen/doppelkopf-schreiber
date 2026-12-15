@@ -38,6 +38,28 @@ function jsonOut(int $status, array $body): never
     exit;
 }
 
+/** Antwort ohne Inhalt (204). */
+function noContent(): never
+{
+    if (!headers_sent()) {
+        http_response_code(204);
+        header('Cache-Control: no-store');
+    }
+    exit;
+}
+
+/** Header X-Admin-Token; nach dem Rewrite setzt Apache ihn ggf. mit Praefix REDIRECT_. */
+function adminToken(): ?string
+{
+    foreach (['HTTP_X_ADMIN_TOKEN', 'REDIRECT_HTTP_X_ADMIN_TOKEN'] as $name) {
+        $v = $_SERVER[$name] ?? null;
+        if (is_string($v) && $v !== '') {
+            return $v;
+        }
+    }
+    return null;
+}
+
 /** Liest den JSON-Body (Objekt oder Array). 413 bei > 256 KB, 400 bei ungueltigem JSON. */
 function readJsonBody(): array
 {
@@ -72,6 +94,17 @@ function routes(): array
 {
     $changesPath = '#^groups/([0-9a-f]{32})/changes$#';
     return [
+        ['DELETE', '#^groups/([0-9a-f]{32})$#', static function (array $p): never {
+            $group = Groups::resolve($p[1]);
+            Groups::requireAdmin($group, adminToken());
+            Groups::delete($group['id']);
+            noContent();
+        }],
+        ['POST', '#^groups/([0-9a-f]{32})/rotate$#', static function (array $p): never {
+            $group = Groups::resolve($p[1]);
+            Groups::requireAdmin($group, adminToken());
+            jsonOut(200, ['groupKey' => Groups::rotate($group['id'])]);
+        }],
         ['POST', '#^groups$#', static function (): never {
             $b = readJsonBody();
             $name = $b['name'] ?? null;
