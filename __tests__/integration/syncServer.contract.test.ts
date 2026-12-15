@@ -283,4 +283,103 @@ suite('sync server contract', () => {
       expect((await pull(gb.groupKey)).changes.map((x) => x.entityId)).toEqual([b.entityId]);
     });
   });
+
+  describe('Validierung und Limits', () => {
+    const NO_PHP_TEXT = /Warning:|Notice:|Deprecated:|Fatal error|Parse error|<br|Stack trace/i;
+
+    it('Body > 256 KB -> 413 payload_too_large', async () => {
+      const res = await postJson('groups', { name: 'x', deviceName: 'x', initial: [], pad: 'x'.repeat(300 * 1024) });
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'payload_too_large' });
+    });
+
+    it("kind 'foo' -> 400 invalid_change mit index 0", async () => {
+      const g = await createGroup();
+      const res = await postJson(`groups/${g.groupKey}/changes`, { changes: [{ ...change(), kind: 'foo' }] });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid_change', index: 0 });
+    });
+
+    it('fehlende clientChangeId -> 400 invalid_change mit index', async () => {
+      const g = await createGroup();
+      const { clientChangeId: _omit, ...rest } = change();
+      const res = await postJson(`groups/${g.groupKey}/changes`, { changes: [change(), rest] });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid_change', index: 1 });
+    });
+
+    it('IDs nur aus [A-Za-z0-9_-] bis 64 Zeichen, payload nur als Objekt, deviceName bis 40 Zeichen', async () => {
+      const g = await createGroup();
+      const bad: Partial<ChangeInput>[] = [
+        { entityId: 'a b' },
+        { entityId: 'x'.repeat(65) },
+        { clientChangeId: '<script>' },
+        { payload: [1, 2] },
+        { payload: 'text' },
+        { deviceName: 'd'.repeat(41) },
+      ];
+      for (const over of bad) {
+        const res = await postJson(`groups/${g.groupKey}/changes`, { changes: [change(over)] });
+        expect({ over, status: res.status }).toEqual({ over, status: 400 });
+      }
+      expect((await push(g.groupKey, [change({ payload: {} })])).results[0]!.status).toBe('applied');
+    });
+
+    it('Antwort enthaelt bei Fehlern nie PHP-Text (Warning, Fatal error)', async () => {
+      const g = await createGroup();
+      const k = g.groupKey;
+      const requests: Promise<Response>[] = [
+        api('groups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{kaputt' }),
+        api('groups', { method: 'POST', body: '' }),
+        postJson('groups', { name: 42, deviceName: [], initial: 'x' }),
+        postJson('groups', [1, 2, 3]),
+        postJson(`groups/${k}/changes`, { changes: 'x' }),
+        postJson(`groups/${k}/changes`, { changes: [null, 1] }),
+        postJson(`groups/${k}/changes`, { changes: [{ ...change(), baseVersion: '1' }] }),
+        api(`groups/${k}/changes?after=abc`),
+        api(`groups/${k}/changes?after[]=1`),
+        api(`groups/${k}`, { method: 'PUT' }),
+      ];
+      for (const res of await Promise.all(requests)) {
+        const text = await res.text();
+        expect(res.status).toBeGreaterThanOrEqual(400);
+        expect(res.status).toBeLessThan(500);
+        expect(text).not.toMatch(NO_PHP_TEXT);
+        expect(JSON.parse(text)).toHaveProperty('error');
+      }
+    });
+
+    it('mehr als 20 Aenderungen in einem Request -> 413 limit_exceeded', async () => {
+      const g = await createGroup();
+      const res = await postJson(`groups/${g.groupKey}/changes`, { changes: Array.from({ length: 21 }, () => change()) });
+      expect(res.status).toBe(413);
+      expect(await res.json()).toMatchObject({ error: 'limit_exceeded' });
+    });
+
+    it('51. Bogen -> 413 limit_exceeded, nichts davon gespeichert', async () => {
+      const g = await createGroup();
+      const sheet = (): ChangeInput => change({ kind: 'sheet', payload: { name: 'Bogen' } });
+      for (const n of [20, 20, 10]) {
+        const r = await push(g.groupKey, Array.from({ length: n }, sheet));
+        expect(r.results.every((x) => x.status === 'applied')).toBe(true);
+      }
+      const res = await postJson(`groups/${g.groupKey}/changes`, { changes: [change(), sheet()] });
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'limit_exceeded', index: 1 });
+      expect((await pull(g.groupKey)).changes).toHaveLength(50);
+    }, 30000);
+
+    (process.env.SYNC_TEST_RATELIMIT === '1' ? it : it.skip)(
+      '310 Anfragen in einer Minute von einer IP -> mindestens eine 429 rate_limited',
+      async () => {
+        const statuses: number[] = [];
+        for (let batch = 0; batch < 31; batch++) {
+          const res = await Promise.all(Array.from({ length: 10 }, () => api(`groups/${'0'.repeat(32)}/changes`)));
+          statuses.push(...res.map((r) => r.status));
+        }
+        expect(statuses).toContain(429);
+      },
+      90000,
+    );
+  });
 });
