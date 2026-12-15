@@ -41,11 +41,25 @@ function change(over: Partial<ChangeInput> = {}): ChangeInput {
   };
 }
 
+/** Von den Tests angelegte Gruppen; afterAll loescht sie wieder (Schluessel kann sich per rotate aendern). */
+const createdGroups: { groupKey: string; adminToken: string }[] = [];
+
 async function createGroup(initial: ChangeInput[] = []): Promise<CreateGroupResponse> {
   const res = await postJson('groups', { name: 'Vertragstest', deviceName: 'Vertragstest', initial });
   expect(res.status).toBe(201);
-  return (await res.json()) as CreateGroupResponse;
+  const g = (await res.json()) as CreateGroupResponse;
+  createdGroups.push({ groupKey: g.groupKey, adminToken: g.adminToken });
+  return g;
 }
+
+const deleteGroup = (key: string, token?: string): Promise<Response> =>
+  api(`groups/${key}`, { method: 'DELETE', headers: token === undefined ? {} : { 'X-Admin-Token': token } });
+
+const rotateGroup = (key: string, token: string): Promise<Response> =>
+  api(`groups/${key}/rotate`, { method: 'POST', headers: { 'X-Admin-Token': token } });
+
+const newGame = (sheetId: string, expectedGameNumber: number, over: Partial<ChangeInput> = {}): ChangeInput =>
+  change({ kind: 'game', sheetId, expectedGameNumber, payload: { points: 1 }, ...over });
 
 async function push(key: string, changes: ChangeInput[]): Promise<PushResponse> {
   const res = await postJson(`groups/${key}/changes`, { changes });
@@ -60,6 +74,10 @@ async function pull(key: string, after = 0): Promise<PullResponse> {
 }
 
 suite('sync server contract', () => {
+  afterAll(async () => {
+    await Promise.all(createdGroups.map((g) => deleteGroup(g.groupKey, g.adminToken).catch(() => undefined)));
+  });
+
   describe('spike', () => {
     it('antwortet per HTTPS mit PHP 8.4 und MariaDB', async () => {
       const res = await fetch(`${BASE}/spike.php?action=info`, {
@@ -170,6 +188,99 @@ suite('sync server contract', () => {
       const p = await pull(g.groupKey);
       const last = p.changes[p.changes.length - 1]!;
       expect(last).toMatchObject({ kind: 'game', entityId: game.entityId, sheetId, deleted: true, version: 2 });
+    });
+  });
+
+  describe('Spielnummer', () => {
+    it('zweites Spiel mit expectedGameNumber 1 im selben Bogen -> number_taken, currentGameNumber 2', async () => {
+      const g = await createGroup();
+      const sheetId = uid('s');
+      expect((await push(g.groupKey, [newGame(sheetId, 1)])).results[0]).toMatchObject({ status: 'applied', currentGameNumber: 1 });
+      const second = await push(g.groupKey, [newGame(sheetId, 1)]);
+      expect(second.results[0]).toMatchObject({ status: 'number_taken', currentGameNumber: 2, seq: null });
+      expect(second.seq).toBe(g.seq + 1);
+    });
+
+    it('forceAppend true ueberspringt die Pruefung und haengt das Spiel hinten an (Position 2)', async () => {
+      const g = await createGroup();
+      const sheetId = uid('s');
+      const first = newGame(sheetId, 1);
+      await push(g.groupKey, [first]);
+      const forced = newGame(sheetId, 1, { forceAppend: true });
+      expect((await push(g.groupKey, [forced])).results[0]).toMatchObject({ status: 'applied', currentGameNumber: 2 });
+      const games = (await pull(g.groupKey)).changes.filter((c) => c.kind === 'game');
+      expect(games.map((c) => c.entityId)).toEqual([first.entityId, forced.entityId]);
+    });
+
+    it('nach Loeschen von Spiel 1 (Tombstone) verlangt ein neues Spiel expectedGameNumber 1, nicht 2', async () => {
+      const g = await createGroup();
+      const sheetId = uid('s');
+      const first = newGame(sheetId, 1);
+      await push(g.groupKey, [first]);
+      await push(g.groupKey, [
+        change({ kind: 'game', entityId: first.entityId, sheetId, baseVersion: 1, deleted: true, payload: null }),
+      ]);
+      expect((await push(g.groupKey, [newGame(sheetId, 2)])).results[0]).toMatchObject({
+        status: 'number_taken',
+        currentGameNumber: 1,
+      });
+      expect((await push(g.groupKey, [newGame(sheetId, 1)])).results[0]).toMatchObject({ status: 'applied', currentGameNumber: 1 });
+    });
+
+    it('Spiele in einem anderen Bogen zaehlen nicht mit', async () => {
+      const g = await createGroup();
+      await push(g.groupKey, [newGame(uid('s'), 1)]);
+      expect((await push(g.groupKey, [newGame(uid('s'), 1)])).results[0]).toMatchObject({ status: 'applied', currentGameNumber: 1 });
+    });
+
+    it('wiederholter Push eines abgelehnten number_taken-Spiels mit gleicher clientChangeId liefert wieder number_taken, legt nichts an', async () => {
+      const g = await createGroup();
+      const sheetId = uid('s');
+      await push(g.groupKey, [newGame(sheetId, 1)]);
+      const rejected = newGame(sheetId, 1);
+      expect((await push(g.groupKey, [rejected])).results[0]!.status).toBe('number_taken');
+      expect((await push(g.groupKey, [rejected])).results[0]).toMatchObject({ status: 'number_taken', seq: null });
+      expect((await pull(g.groupKey)).changes.map((c) => c.entityId)).not.toContain(rejected.entityId);
+    });
+  });
+
+  describe('Admin und Zugriff', () => {
+    it('DELETE ohne/mit falschem X-Admin-Token -> 403; mit richtigem -> 204; danach pull -> 410', async () => {
+      const g = await createGroup([change()]);
+      expect((await deleteGroup(g.groupKey)).status).toBe(403);
+      expect((await deleteGroup(g.groupKey, 'f'.repeat(32))).status).toBe(403);
+      expect((await deleteGroup(g.groupKey, g.groupKey)).status).toBe(403);
+      const ok = await deleteGroup(g.groupKey, g.adminToken);
+      expect(ok.status).toBe(204);
+      const after = await api(`groups/${g.groupKey}/changes?after=0`);
+      expect(after.status).toBe(410);
+      expect(await after.json()).toEqual({ error: 'gone' });
+    });
+
+    it('rotate: neuer Schluessel funktioniert, alter -> 404; Daten bleiben erhalten', async () => {
+      const c = change();
+      const g = await createGroup([c]);
+      expect((await rotateGroup(g.groupKey, 'f'.repeat(32))).status).toBe(403);
+      const res = await rotateGroup(g.groupKey, g.adminToken);
+      expect(res.status).toBe(200);
+      const { groupKey } = (await res.json()) as { groupKey: string };
+      expect(groupKey).toMatch(/^[0-9a-f]{32}$/);
+      expect(groupKey).not.toBe(g.groupKey);
+      createdGroups.push({ groupKey, adminToken: g.adminToken });
+      expect((await api(`groups/${g.groupKey}/changes?after=0`)).status).toBe(404);
+      expect((await pull(groupKey)).changes.map((x) => x.entityId)).toEqual([c.entityId]);
+    });
+
+    it('unbekannter Schluessel -> 404, Schluessel einer anderen Gruppe liefert nie fremde Daten', async () => {
+      const unknown = await api(`groups/${'0'.repeat(32)}/changes?after=0`);
+      expect(unknown.status).toBe(404);
+      expect(await unknown.json()).toEqual({ error: 'not_found' });
+      const a = change();
+      const b = change();
+      const ga = await createGroup([a]);
+      const gb = await createGroup([b]);
+      expect((await pull(ga.groupKey)).changes.map((x) => x.entityId)).toEqual([a.entityId]);
+      expect((await pull(gb.groupKey)).changes.map((x) => x.entityId)).toEqual([b.entityId]);
     });
   });
 });
