@@ -83,18 +83,28 @@ export async function exportGroup(groupId: string): Promise<ExportFile> {
 }
 
 export async function exportBackup(): Promise<ExportFile> {
-  const [players, groups, sheets, settings] = await Promise.all([
+  const [players, groups, sheets, settings, syncStates] = await Promise.all([
     repositories.player().loadAll(),
     repositories.sheetGroup().loadAll(),
     repositories.gameSheet().loadAll(),
     repositories.settings().load(),
+    repositories.syncState().loadAllGroups(),
   ]);
+  // Verbindungen geteilter Gruppen (Schluessel, Admin-Token, Verknuepfungen); der Sync-Stand nicht.
+  const syncGroups = syncStates
+    .filter((s) => s.status === 'shared' && s.serverCreated)
+    .map((s) => ({
+      groupId: s.groupId,
+      groupKey: s.groupKey,
+      adminToken: s.adminToken,
+      playerLinks: s.playerLinks,
+    }));
 
   const now = new Date();
   return {
     envelope: envelope(
       'backup',
-      { players, sheets, groups, settings },
+      { players, sheets, groups, settings, ...(syncGroups.length > 0 ? { syncGroups } : {}) },
       now,
     ),
     suggestedFilename: suggestFilename('backup', isoDate(now)),

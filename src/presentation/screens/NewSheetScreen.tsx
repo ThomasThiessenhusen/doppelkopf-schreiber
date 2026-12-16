@@ -16,6 +16,7 @@ import {
   SegmentedButtons,
   Text,
   TextInput,
+  useTheme,
 } from 'react-native-paper';
 
 import { createGameSheet } from '@/domain/models/gameSheet';
@@ -32,6 +33,7 @@ import { useSettingsStore } from '@/application/stores/settingsStore';
 import { useSheetGroupListStore } from '@/application/stores/sheetGroupListStore';
 import { useSheetListStore } from '@/application/stores/sheetListStore';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
+import { saveErrorText } from '@/presentation/screens/sync/decisionText';
 
 export interface NewSheetScreenProps {
   /** Wenn gesetzt, wird die Gruppe vorausgewaehlt (z. B. aus Home-Filter). */
@@ -102,6 +104,9 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
   }
 
   const [title, setTitle] = useState('');
+  /** Fehler beim Anlegen (geteilte Gruppe: Name vergeben, Server-Grenze). */
+  const [createError, setCreateError] = useState<string | null>(null);
+  const theme = useTheme();
   const [playerCount, setPlayerCount] = useState<4 | 5>(4);
   const [selected, setSelected] = useState<Player[]>([]);
   const [stackingOverride, setStackingOverride] = useState<BockStackingMode | null>(null);
@@ -164,7 +169,12 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
       stackingModeOverride: selectedMode,
       specialPointsOverride: overrideFor(specialDisabled, settings.disabledSpecialPoints),
     };
-    await createSheet(sheet, selected);
+    try {
+      await createSheet(sheet, selected);
+    } catch (e) {
+      setCreateError(saveErrorText(e, t));
+      return;
+    }
     navigation.replace('Sheet', { sheetId: sheet.id });
   }
 
@@ -328,6 +338,11 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
       >
         {t('newSheet.create')}
       </Button>
+      {createError !== null && (
+        <Text variant="bodyMedium" style={{ color: theme.colors.error }}>
+          {createError}
+        </Text>
+      )}
     </ScrollView>
     <Portal>
       <Dialog visible={groupPickerOpen} onDismiss={() => setGroupPickerOpen(false)}>

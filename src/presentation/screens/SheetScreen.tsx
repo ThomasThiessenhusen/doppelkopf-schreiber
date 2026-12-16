@@ -16,6 +16,7 @@ import {
   Portal,
   RadioButton,
   SegmentedButtons,
+  Snackbar,
   Text,
   TextInput,
   useTheme,
@@ -59,6 +60,14 @@ import { RoundSection } from '@/presentation/widgets/RoundSection';
 import { effectiveSubstitutions, type Substitution } from '@/domain/models/substitution';
 import { playerDisplayName } from '@/domain/models/player';
 import { SubstitutionsDialog } from '@/presentation/screens/sheet/SubstitutionsDialog';
+import { StaleSheetError } from '@/application/sync/syncingRepositories';
+import { removalReachesOthers } from '@/application/sync/syncStore';
+import { useGroupSync } from '@/presentation/hooks/useGroupSync';
+import { DecisionDialogs } from '@/presentation/screens/sync/DecisionDialogs';
+import { PlayerQuestionDialog } from '@/presentation/screens/sync/PlayerQuestionDialog';
+import { SheetSyncBar, useSheetSyncInfo } from '@/presentation/screens/sync/SheetSyncBar';
+import { SyncNoticeSnackbar } from '@/presentation/screens/sync/SyncNoticeSnackbar';
+import { saveErrorText } from '@/presentation/screens/sync/decisionText';
 
 export function SheetScreen({ sheetId }: { sheetId: string }) {
   const { t } = useTranslation();
@@ -100,6 +109,29 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
   const updateGame = useSheetStore((s) => s.updateGame);
   const setGroup = useSheetStore((s) => s.setGroup);
   const setSubstitutions = useSheetStore((s) => s.setSubstitutions);
+  const reloadSheet = useSheetStore((s) => s.load);
+
+  // Abgleich: 3-s-Takt fuer die Gruppe dieses Bogens, Status, offene Eintraege, Spiel-Grenze.
+  useGroupSync(sheet.groupId, 'sheetOpen');
+  const syncInfo = useSheetSyncInfo(sheet);
+  /** Erhoeht sich bei "Entscheiden": zurueckgestellte Entscheidungen wieder zeigen. */
+  const [decisionWake, setDecisionWake] = useState(0);
+  const [saveError, setSaveError] = useState<{ text: string; stale: boolean } | null>(null);
+  const showSaveError = useCallback(
+    (e: unknown) => setSaveError({ text: saveErrorText(e, t), stale: e instanceof StaleSheetError }),
+    [t],
+  );
+  /** Speichern mit verstaendlicher Fehlermeldung (Ruling 31 e); veralteter Bogen: "Neu laden". */
+  const guard = useCallback(
+    async (p: Promise<unknown>) => {
+      try {
+        await p;
+      } catch (e) {
+        showSaveError(e);
+      }
+    },
+    [showSaveError],
+  );
 
   const settingsState = useSettingsStore((s) => s.state);
   const loadSettings = useSettingsStore((s) => s.load);
@@ -150,7 +182,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
     };
   }, [sheet, mode]);
 
-  const canAddGame = sheet.playerIds.length >= 4;
+  const canAddGame = sheet.playerIds.length >= 4 && syncInfo.canAdd;
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState('');
@@ -173,7 +205,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
       setPlayedAtError(true);
       return;
     }
-    await setPlayedAt(parsed);
+    await guard(setPlayedAt(parsed));
     setPlayedAtOpen(false);
   }
 
@@ -191,7 +223,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
     try {
       await setSubstitutions(subs);
     } catch (e) {
-      console.error(e);
+      showSaveError(e);
     }
   }
   const substitutionLines = effectiveSubstitutions(sheet.playerIds, sheet.substitutions).map(
@@ -210,9 +242,32 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
   const [groupNewName, setGroupNewName] = useState('');
   const [groupNewType, setGroupNewType] = useState<GroupType>(GroupType.season);
 
+  /** Ziel eines Gruppenwechsels, der den Bogen aus einer geteilten Gruppe nimmt (Rueckfrage). */
+  const [moveConfirm, setMoveConfirm] = useState<{ toGroupId: string | null } | null>(null);
+
+  /**
+   * Ruling 32 (1): nimmt der Wechsel den Bogen aus einer geteilten Gruppe, wird er bei allen
+   * Mitspielern entfernt — erst nach Rueckfrage.
+   */
+  async function moveToGroup(toGroupId: string | null) {
+    let shared = false;
+    try {
+      shared = await removalReachesOthers(sheet.groupId, { kind: 'move', toGroupId });
+    } catch (e) {
+      // Im Zweifel nachfragen.
+      console.warn('Sync-Status nicht lesbar', e);
+      shared = sheet.groupId !== toGroupId;
+    }
+    if (shared) {
+      setMoveConfirm({ toGroupId });
+      return;
+    }
+    await guard(setGroup(toGroupId));
+  }
+
   async function pickExistingGroup(g: SheetGroup | null) {
     setGroupPickerOpen(false);
-    await setGroup(g?.id ?? null);
+    await moveToGroup(g?.id ?? null);
   }
   function startCreateGroup() {
     setGroupPickerOpen(false);
@@ -228,7 +283,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
     }
     const created = await createGroup({ name, type: groupNewType });
     setGroupNewOpen(false);
-    await setGroup(created.id);
+    await moveToGroup(created.id);
   }
 
   const openRename = useCallback(() => {
@@ -238,7 +293,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
 
   async function submitRename() {
     const v = renameValue.trim();
-    await renameSheet(v === '' ? null : v);
+    await guard(renameSheet(v === '' ? null : v));
     setRenameOpen(false);
   }
 
@@ -253,13 +308,13 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
   }, [sheet, settings.disabledSpecialPoints]);
 
   async function submitSpecial() {
-    await setSpecialPointsOverride(overrideFor(specialChoice, settings.disabledSpecialPoints));
+    await guard(setSpecialPointsOverride(overrideFor(specialChoice, settings.disabledSpecialPoints)));
     setSpecialDialogOpen(false);
   }
 
   async function submitStacking() {
     const v = stackingChoice === 'default' ? null : stackingChoice;
-    await setStackingModeOverride(v);
+    await guard(setStackingModeOverride(v));
     setStackingDialogOpen(false);
   }
 
@@ -281,7 +336,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
     const target = pointsGameTarget;
     setPointsGameTarget(null);
     if (target === null) return;
-    await updateGame(copyGame(target, { pointsByPlayerId }));
+    await guard(updateGame(copyGame(target, { pointsByPlayerId })));
   }
 
   useLayoutEffect(() => {
@@ -400,6 +455,14 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
           </Text>
         </View>
 
+        <SheetSyncBar
+          info={syncInfo}
+          onShowDecisions={() => setDecisionWake((w) => w + 1)}
+          onNewSheet={() =>
+            navigation.navigate('NewSheet', sheet.groupId === null ? undefined : { groupId: sheet.groupId })
+          }
+        />
+
         {sheet.groupId !== null && substitutionLines.length > 0 && (
           <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
             {substitutionLines.map((line) => (
@@ -438,7 +501,8 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
               bockLevelByGame={levels}
               pointsByGame={pointsByGame}
               onEditGame={onEditGame}
-              onDeleteGame={(g) => void deleteGame(g.id)}
+              onDeleteGame={(g) => void guard(deleteGame(g.id))}
+              marks={syncInfo.marks}
             />
           ))
         )}
@@ -638,7 +702,52 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
             </Button>
           </Dialog.Actions>
         </Dialog>
+
+        <Dialog visible={moveConfirm !== null} onDismiss={() => setMoveConfirm(null)}>
+          <Dialog.Title>{t('sheet.moveSharedTitle')}</Dialog.Title>
+          <Dialog.Content>
+            <Text variant="bodyMedium">{t('sheet.moveSharedBody')}</Text>
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button onPress={() => setMoveConfirm(null)}>{t('common.cancel')}</Button>
+            <Button
+              mode="contained"
+              onPress={() => {
+                const target = moveConfirm;
+                setMoveConfirm(null);
+                if (target !== null) void guard(setGroup(target.toGroupId));
+              }}
+            >
+              {t('sheet.moveSharedConfirm')}
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
       </Portal>
+
+      {sheet.groupId !== null && (
+        <>
+          <DecisionDialogs
+            groupId={sheet.groupId}
+            sheetId={sheet.id}
+            wake={decisionWake}
+            onEditGame={(sid, gid) => navigation.navigate('AddGame', { sheetId: sid, gameId: gid })}
+          />
+          <PlayerQuestionDialog groupId={sheet.groupId} />
+          <SyncNoticeSnackbar groupId={sheet.groupId} />
+        </>
+      )}
+      <Snackbar
+        visible={saveError !== null}
+        onDismiss={() => setSaveError(null)}
+        duration={6000}
+        action={
+          saveError?.stale === true
+            ? { label: t('sync.reloadSheet'), onPress: () => void reloadSheet(sheet.id) }
+            : undefined
+        }
+      >
+        {saveError?.text ?? ''}
+      </Snackbar>
     </View>
   );
 }

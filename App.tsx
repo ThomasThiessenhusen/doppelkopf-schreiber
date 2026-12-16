@@ -32,8 +32,14 @@ import { SettingsScreen } from '@/presentation/screens/SettingsScreen';
 import { ImportReviewScreen } from '@/presentation/screens/ImportReviewScreen';
 import { PaperSheetGridScreen } from '@/presentation/screens/PaperSheetGridScreen';
 import { PaperSheetStartScreen } from '@/presentation/screens/PaperSheetStartScreen';
+import { JoinGroupScreen } from '@/presentation/screens/sync/JoinGroupScreen';
+import { JoinReviewScreen } from '@/presentation/screens/sync/JoinReviewScreen';
+import { readJoinKeyFromHash } from '@/presentation/web/joinFromHash';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
+
+// Web: Einladung per `#join=<key>` einmal beim Start lesen (das Fragment wird dabei entfernt).
+const startJoinKey = readJoinKeyFromHash();
 
 function NewSheetRoute({ route }: { route: RouteProp<RootStackParamList, 'NewSheet'> }) {
   return <NewSheetScreen initialGroupId={route.params?.groupId ?? null} />;
@@ -54,6 +60,15 @@ function GroupRankingsRoute({ route }: { route: RouteProp<RootStackParamList, 'G
 function ImportReviewRoute({ route }: { route: RouteProp<RootStackParamList, 'ImportReview'> }) {
   if (typeof route.params.fileUri !== 'string') return null;
   return <ImportReviewScreen fileUri={route.params.fileUri} />;
+}
+
+function JoinGroupRoute({ route }: { route: RouteProp<RootStackParamList, 'JoinGroup'> }) {
+  return <JoinGroupScreen initialKey={route.params?.key} />;
+}
+
+function JoinReviewRoute({ route }: { route: RouteProp<RootStackParamList, 'JoinReview'> }) {
+  if (typeof route.params.key !== 'string') return null;
+  return <JoinReviewScreen joinKey={route.params.key} />;
 }
 
 function HomeHeaderRight() {
@@ -142,6 +157,16 @@ function LocalizedStack({ theme }: { theme: typeof lightTheme }) {
         options={{ title: t('exportImport.reviewTitle') }}
       />
       <Stack.Screen
+        name="JoinGroup"
+        component={JoinGroupRoute}
+        options={{ title: t('nav.joinGroup') }}
+      />
+      <Stack.Screen
+        name="JoinReview"
+        component={JoinReviewRoute}
+        options={{ title: t('nav.joinReview') }}
+      />
+      <Stack.Screen
         name="PaperSheetStart"
         component={PaperSheetStartScreen}
         options={{ title: t('nav.paperStart') }}
@@ -214,7 +239,15 @@ export default function App() {
     <SafeAreaProvider>
       <PaperProvider theme={theme}>
         <StorageWarningBanner />
-        <NavigationContainer>
+        <NavigationContainer
+          initialState={
+            startJoinKey === null
+              ? undefined
+              : {
+                  routes: [{ name: 'Home' }, { name: 'JoinReview', params: { key: startJoinKey } }],
+                }
+          }
+        >
           <LocalizedStack theme={theme} />
         </NavigationContainer>
         <StatusBar style="auto" />

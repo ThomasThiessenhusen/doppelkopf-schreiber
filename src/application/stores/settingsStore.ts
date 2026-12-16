@@ -21,6 +21,7 @@ export interface SettingsStoreState {
   setDefaultStackingMode: (mode: BockStackingMode) => Promise<void>;
   setLanguage: (language: LanguagePreference) => Promise<void>;
   setDisabledSpecialPoints: (kinds: readonly SpecialPointKind[]) => Promise<void>;
+  setDisplayName: (name: string | null) => Promise<void>;
 }
 
 export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
@@ -48,6 +49,15 @@ export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
     const cur = get().state;
     const current = cur.status === 'data' ? cur.value : appSettingsFallback;
     const next: AppSettings = { ...current, disabledSpecialPoints: kinds };
+    set({ state: asyncData(next) });
+    await repositories.settings().save(next);
+  },
+
+  async setDisplayName(name) {
+    const cur = get().state;
+    const current = cur.status === 'data' ? cur.value : appSettingsFallback;
+    const trimmed = name === null ? '' : name.trim().slice(0, 40).trim();
+    const next: AppSettings = { ...current, displayName: trimmed === '' ? null : trimmed };
     set({ state: asyncData(next) });
     await repositories.settings().save(next);
   },

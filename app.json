@@ -45,6 +45,14 @@
       "expo-image",
       "expo-localization",
       "expo-sharing",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Bockzettel braucht die Kamera, um den QR-Code einer Gruppeneinladung zu scannen. / Bockzettel needs the camera to scan the QR code of a group invitation.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
       "expo-web-browser"
     ],
     "experiments": {

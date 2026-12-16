@@ -2,6 +2,7 @@ import type { AppSettings } from '@/domain/models/appSettings';
 import type { GameSheet } from '@/domain/models/gameSheet';
 import type { Player } from '@/domain/models/player';
 import type { SheetGroup } from '@/domain/models/sheetGroup';
+import type { PlayerLink } from '@/data/sync/syncState';
 
 import { isPointsGame } from '@/domain/models/game';
 
@@ -30,11 +31,21 @@ export function formatVersionFor(sheets: readonly GameSheet[]): number {
 
 export type ExportKind = 'sheet' | 'group' | 'backup';
 
+/** Sync-Verbindung einer geteilten Gruppe im Backup (Schluessel und Admin-Token, kein Sync-Stand). */
+export interface SyncGroupBackup {
+  readonly groupId: string;
+  readonly groupKey: string;
+  readonly adminToken: string | null;
+  readonly playerLinks: Record<string, PlayerLink>;
+}
+
 export interface ExportPayload {
   readonly players: readonly Player[];
   readonly sheets: readonly GameSheet[];
   readonly groups: readonly SheetGroup[];
   readonly settings: AppSettings | null;
+  /** Nur im Scope `backup`; fehlt bei Dateien ohne Verbindungen und aelteren Dateien. */
+  readonly syncGroups?: readonly SyncGroupBackup[];
 }
 
 export interface ExportEnvelope {

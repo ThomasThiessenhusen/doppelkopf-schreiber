@@ -2,7 +2,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import type { RootStackParamList } from '@/navigation/types';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
 import { ScrollView, View } from 'react-native';
 import {
@@ -36,6 +36,10 @@ import { enabledSpecialPoints, specialPointCodes } from '@/domain/scoring/specia
 import { usePlayerListStore } from '@/application/stores/playerListStore';
 import { useSettingsStore } from '@/application/stores/settingsStore';
 import { useSheetStore } from '@/application/stores/sheetStore';
+import { repositories } from '@/application/stores/repositories';
+import { canAddGame } from '@/application/sync/syncingRepositories';
+import { saveErrorText } from '@/presentation/screens/sync/decisionText';
+import { useGroupSync } from '@/presentation/hooks/useGroupSync';
 import { createPlayerLookup, resolveSheetPlayers } from '@/domain/models/playerLookup';
 import { playerDisplayName } from '@/domain/models/player';
 import { FlagChip } from '@/presentation/widgets/FlagChip';
@@ -57,6 +61,7 @@ import {
   isFlagBlockedByConflict,
   mutuallyExclusiveCounterparts,
 } from '@/presentation/screens/addGame/flagConflicts';
+import { createSubmitGuard } from '@/presentation/screens/addGame/submitGuard';
 
 export interface AddGameScreenProps {
   sheetId: string;
@@ -114,6 +119,39 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
   const updateGame = useSheetStore((s) => s.updateGame);
   const deleteGame = useSheetStore((s) => s.deleteGame);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  // Ruling 32 (5): ein zweiter Tipp waehrend des Speicherns legt kein zweites Spiel an.
+  const submitGuard = useRef(createSubmitGuard()).current;
+  const [submitting, setSubmitting] = useState(false);
+  // Der Bogen bleibt waehrend der Eingabe "offen" (3-s-Takt seiner Gruppe).
+  useGroupSync(sheet.groupId, 'sheetOpen');
+
+  // Geteilte Gruppe: Spiel-Grenze des Servers; ein neues Spiel mit vergebener Nummer darf vor der
+  // Entscheidung noch den Aussetzer wechseln ("Vorher bearbeiten").
+  const [groupShared, setGroupShared] = useState(false);
+  const [numberTakenIds, setNumberTakenIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    let cancelled = false;
+    const groupId = sheet.groupId;
+    if (groupId === null) return;
+    void (async () => {
+      const state = await repositories.syncState().loadGroup(groupId);
+      const shared = state !== null && state.status === 'shared';
+      const outbox = shared ? await repositories.syncState().loadOutbox(groupId) : [];
+      if (cancelled) return;
+      setGroupShared(shared);
+      setNumberTakenIds(
+        new Set(
+          outbox
+            .filter((e) => e.change.kind === 'game' && e.decision?.kind === 'numberTaken')
+            .map((e) => e.change.entityId),
+        ),
+      );
+    })().catch((e: unknown) => console.warn('Sync-Zustand nicht lesbar', e));
+    return () => {
+      cancelled = true;
+    };
+  }, [sheet.groupId]);
 
   const settingsState = useSettingsStore((s) => s.state);
   const loadSettings = useSettingsStore((s) => s.load);
@@ -162,7 +200,10 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
   const isSolo = rePlayerIds.size === 1;
   const activePlayers = players.filter((p) => p.id !== sittingOutId);
   const activeIds = new Set(activePlayers.map((p) => p.id));
+  const limitReached = existing === null && !canAddGame(sheet, groupShared);
+  const sittingOutEditable = existing === null || numberTakenIds.has(existing.id);
   const canSubmit =
+    !limitReached &&
     winnerChoice !== null &&
     (rePlayerIds.size === 1 || rePlayerIds.size === 2) &&
     [...rePlayerIds].every((id) => activeIds.has(id));
@@ -376,7 +417,12 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
         isSolo,
         triggersManualBock,
       });
-      await addGame(game);
+      try {
+        await addGame(game);
+      } catch (e) {
+        setSubmitError(saveErrorText(e, t));
+        return;
+      }
     } else {
       const updated: Game = {
         ...existing,
@@ -386,8 +432,14 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
         flagCodes: [...selectedFlags],
         isSolo,
         triggersManualBock,
+        sittingOutPlayerId: sittingOutId,
       };
-      await updateGame(updated);
+      try {
+        await updateGame(updated);
+      } catch (e) {
+        setSubmitError(saveErrorText(e, t));
+        return;
+      }
     }
     navigation.goBack();
   }
@@ -423,7 +475,7 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
         selectedRePlayerIds={rePlayerIds}
         onChanged={(next) => setRePlayerIds(next)}
         onSittingOutChanged={
-          existing === null
+          sittingOutEditable
             ? (p) => {
                 setSittingOutId(p.id);
                 setRePlayerIds((prev) => {
@@ -597,8 +649,32 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
       )}
 
       {winnerChoice === null && <Text variant="bodySmall">{t('addGame.winnerRequired')}</Text>}
+      {limitReached && (
+        <Text variant="bodyMedium" style={{ color: theme.colors.error }}>
+          {t('sync.gameLimitReached')}
+        </Text>
+      )}
+      {submitError !== null && (
+        <Text variant="bodyMedium" style={{ color: theme.colors.error }}>
+          {submitError}
+        </Text>
+      )}
 
-      <Button mode="contained" icon="check" disabled={!canSubmit} onPress={() => void submit()}>
+      <Button
+        mode="contained"
+        icon="check"
+        disabled={!canSubmit || submitting}
+        onPress={() =>
+          void submitGuard(async () => {
+            setSubmitting(true);
+            try {
+              await submit();
+            } finally {
+              setSubmitting(false);
+            }
+          })
+        }
+      >
         {existing === null ? t('addGame.submitNew') : t('addGame.submitEdit')}
       </Button>
 
@@ -624,7 +700,12 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
                 setDeleteOpen(false);
                 if (existing !== null) {
                   void (async () => {
-                    await deleteGame(existing.id);
+                    try {
+                      await deleteGame(existing.id);
+                    } catch (e) {
+                      setSubmitError(saveErrorText(e, t));
+                      return;
+                    }
                     navigation.goBack();
                   })();
                 }

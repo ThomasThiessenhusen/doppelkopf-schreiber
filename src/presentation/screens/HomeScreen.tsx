@@ -24,6 +24,11 @@ import type { GameSheet } from '@/domain/models/gameSheet';
 import { useSheetGroupListStore } from '@/application/stores/sheetGroupListStore';
 import { useSheetListStore } from '@/application/stores/sheetListStore';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
+import { removalReachesOthers, subscribeSheetsChanged } from '@/application/sync/syncStore';
+import { useGroupSync } from '@/presentation/hooks/useGroupSync';
+import { DecisionDialogs } from '@/presentation/screens/sync/DecisionDialogs';
+import { PlayerQuestionDialog } from '@/presentation/screens/sync/PlayerQuestionDialog';
+import { SyncNoticeSnackbar } from '@/presentation/screens/sync/SyncNoticeSnackbar';
 
 type TFunc = (k: string, p?: Record<string, unknown>) => string;
 
@@ -54,9 +59,23 @@ export function HomeScreen() {
     void refreshGroups();
   }, [refresh, refreshGroups]);
 
+  // Abgleich im Vordergrund fuer alle geteilten Gruppen (60-s-Takt, Ruling 31 a); empfangene
+  // Boegen und Gruppennamen erscheinen in der Liste.
+  useGroupSync(null, 'foreground');
+  useEffect(
+    () =>
+      subscribeSheetsChanged(() => {
+        void refresh();
+        void refreshGroups();
+      }),
+    [refresh, refreshGroups],
+  );
+
   const [filterGroupId, setFilterGroupId] = useState<string | null>(null);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GameSheet | null>(null);
+  /** Ruling 32 (1): Bogen einer geteilten Gruppe -> Rueckfrage "bei allen Mitspielern entfernt". */
+  const [deleteShared, setDeleteShared] = useState(false);
   const [menuForId, setMenuForId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -70,6 +89,19 @@ export function HomeScreen() {
   const visibleSheets =
     filterGroupId === null ? sheets : sheets.filter((s) => s.groupId === filterGroupId);
   const groupNameById = new Map(groups.map((g) => [g.id, g.name] as const));
+
+  async function openDelete(sheet: GameSheet) {
+    let shared = false;
+    try {
+      shared = await removalReachesOthers(sheet.groupId, { kind: 'delete' });
+    } catch (e) {
+      // Im Zweifel nachfragen.
+      console.warn('Sync-Status nicht lesbar', e);
+      shared = true;
+    }
+    setDeleteShared(shared);
+    setDeleteTarget(sheet);
+  }
 
   async function confirmDelete() {
     if (deleteTarget === null) return;
@@ -112,6 +144,12 @@ export function HomeScreen() {
             {t('home.rankings')}
           </Button>
         )}
+      </View>
+
+      <View style={{ paddingHorizontal: 12 }}>
+        <Button mode="text" icon="account-multiple-plus-outline" onPress={() => navigation.navigate('JoinGroup')}>
+          {t('sync.joinButton')}
+        </Button>
       </View>
 
       {loading && sheets.length === 0 ? (
@@ -169,7 +207,7 @@ export function HomeScreen() {
                         title={t('home.deleteMenu')}
                         onPress={() => {
                           setMenuForId(null);
-                          setDeleteTarget(sheet);
+                          void openDelete(sheet);
                         }}
                       />
                     </Menu>
@@ -246,10 +284,12 @@ export function HomeScreen() {
         </Modal>
 
         <Dialog visible={deleteTarget !== null} onDismiss={() => setDeleteTarget(null)}>
-          <Dialog.Title>{t('home.deleteTitle')}</Dialog.Title>
+          <Dialog.Title>
+            {deleteShared ? t('home.deleteSharedTitle') : t('home.deleteTitle')}
+          </Dialog.Title>
           <Dialog.Content>
             <Text variant="bodyMedium">
-              {t('home.deleteBody', {
+              {t(deleteShared ? 'home.deleteSharedBody' : 'home.deleteBody', {
                 title:
                   deleteTarget?.title ??
                   (deleteTarget !== null ? defaultTitle(t, deleteTarget) : ''),
@@ -259,11 +299,20 @@ export function HomeScreen() {
           <Dialog.Actions>
             <Button onPress={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
             <Button mode="contained-tonal" onPress={() => void confirmDelete()}>
-              {t('common.delete')}
+              {deleteShared ? t('home.deleteSharedConfirm') : t('common.delete')}
             </Button>
           </Dialog.Actions>
         </Dialog>
       </Portal>
+
+      <DecisionDialogs
+        groupId={null}
+        sheetId={null}
+        wake={0}
+        onEditGame={(sheetId, gameId) => navigation.navigate('AddGame', { sheetId, gameId })}
+      />
+      <PlayerQuestionDialog groupId={null} />
+      <SyncNoticeSnackbar groupId={null} />
     </View>
   );
 }

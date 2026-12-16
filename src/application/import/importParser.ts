@@ -1,12 +1,14 @@
 import { appSettingsFromJson, type AppSettings } from '@/domain/models/appSettings';
 import { gameSheetFromJson } from '@/domain/models/gameSheet';
 import { playerFromJson } from '@/domain/models/player';
+import { FORBIDDEN_IDS } from '@/application/sync/applyRemote';
 import { sheetGroupFromJson } from '@/domain/models/sheetGroup';
 import {
   APP_TAG,
   SUPPORTED_FORMAT_VERSIONS,
   type ExportEnvelope,
   type ExportKind,
+  type SyncGroupBackup,
 } from '@/application/export/exportTypes';
 
 export class ParseError extends Error {
@@ -54,6 +56,8 @@ export function parseExportFile(rawText: string): ParsedExportFile {
   const sheets = readArray(payload['sheets']).map(gameSheetFromJson);
   const groups = readArray(payload['groups']).map(sheetGroupFromJson);
   const settings = readSettings(payload['settings']);
+  // Verbindungen gibt es nur im Backup; in Bogen-/Gruppen-Dateien werden sie ignoriert.
+  const syncGroups = kind === 'backup' ? readSyncGroups(payload['syncGroups']) : undefined;
 
   validatePerKind(kind, {
     sheets: sheets.length,
@@ -75,7 +79,13 @@ export function parseExportFile(rawText: string): ParsedExportFile {
       kind,
       exportedAt,
       exportedFromAppVersion,
-      payload: { players, sheets, groups, settings },
+      payload: {
+        players,
+        sheets,
+        groups,
+        settings,
+        ...(syncGroups !== undefined ? { syncGroups } : {}),
+      },
     },
   };
 }
@@ -114,6 +124,43 @@ function validatePerKind(
 function readArray(v: unknown): readonly Record<string, unknown>[] {
   if (!Array.isArray(v)) return [];
   return v.filter((entry): entry is Record<string, unknown> => isObject(entry));
+}
+
+const SECRET = /^[0-9a-f]{32}$/;
+
+function safeId(v: unknown): v is string {
+  return typeof v === 'string' && v !== '' && !FORBIDDEN_IDS.has(v);
+}
+
+/** Ungueltige Eintraege (Schluessel/Token nicht 32 Hex klein, verbotene IDs) werden uebersprungen. */
+function readSyncGroups(v: unknown): readonly SyncGroupBackup[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: SyncGroupBackup[] = [];
+  for (const e of readArray(v)) {
+    const key = e['groupKey'];
+    const token = e['adminToken'] ?? null;
+    if (!safeId(e['groupId']) || typeof key !== 'string' || !SECRET.test(key)) continue;
+    if (token !== null && (typeof token !== 'string' || !SECRET.test(token) || token === key)) {
+      continue;
+    }
+    const playerLinks: SyncGroupBackup['playerLinks'] = {};
+    const links = e['playerLinks'];
+    if (isObject(links)) {
+      for (const [gid, l] of Object.entries(links)) {
+        if (!safeId(gid) || !isObject(l)) continue;
+        if (!safeId(l['localPlayerId']) || typeof l['groupName'] !== 'string') continue;
+        const alias = l['aliasOf'];
+        if (alias !== undefined && !safeId(alias)) continue;
+        playerLinks[gid] = {
+          localPlayerId: l['localPlayerId'],
+          groupName: l['groupName'],
+          ...(alias !== undefined ? { aliasOf: alias } : {}),
+        };
+      }
+    }
+    out.push({ groupId: e['groupId'], groupKey: key, adminToken: token, playerLinks });
+  }
+  return out;
 }
 
 function readSettings(v: unknown): AppSettings | null {

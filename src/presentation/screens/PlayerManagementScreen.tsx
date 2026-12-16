@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { FlatList, View } from 'react-native';
 import {
   Button,
@@ -27,6 +27,15 @@ import {
   PlayerReferencedError,
   referencedIdsFromSheets,
 } from '@/application/playerUsage';
+import {
+  LinkPlayerDialog,
+  linksOfPlayer,
+  playerGroupsLine,
+  RenameInGroupsDialog,
+  UnlinkPlayerDialog,
+  usePlayerGroups,
+  type PlayerLinkRef,
+} from '@/presentation/screens/sync/PlayerGroupLinks';
 
 interface FormState {
   playerName: string;
@@ -60,6 +69,14 @@ export function PlayerManagementScreen() {
     () => new Set(),
   );
   const [snackbarMessage, setSnackbarMessage] = useState<string | null>(null);
+
+  // Gruppen je Spieler, Verknuepfungen mit Gruppen-Spielern geteilter Gruppen.
+  const { groupsByPlayer, shared, reload: reloadGroups } = usePlayerGroups(players);
+  const [linkTarget, setLinkTarget] = useState<Player | null>(null);
+  const [unlinkTarget, setUnlinkTarget] = useState<Player | null>(null);
+  const [renameAsk, setRenameAsk] = useState<{ queue: PlayerLinkRef[]; newName: string } | null>(
+    null,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -118,9 +135,19 @@ export function PlayerManagementScreen() {
       await add(patch);
     } else {
       await update(copyPlayer(editing, patch));
+      // Entscheidung 1a: der Gruppenname aendert sich nur auf Nachfrage, je verknuepfter Gruppe.
+      const queue = linksOfPlayer(shared, editing.id).filter((l) => l.nameInGroup !== playerName);
+      if (playerName !== editing.playerName && queue.length > 0) {
+        setRenameAsk({ queue, newName: playerName });
+      }
     }
     setEditorOpen(false);
   }
+
+  const closeRenameAsk = useCallback(() => {
+    setRenameAsk(null);
+    reloadGroups();
+  }, [reloadGroups]);
 
   async function confirmDelete() {
     if (deleteTarget === null) return;
@@ -162,10 +189,15 @@ export function PlayerManagementScreen() {
           )}
           renderItem={({ item: p }) => {
             const fullName = playerFullName(p);
+            const description = [fullName, playerGroupsLine(groupsByPlayer[p.id] ?? [], t)]
+              .filter((s): s is string => s !== null && s !== '')
+              .join('\n');
+            const hasLinks = linksOfPlayer(shared, p.id).length > 0;
             return (
               <List.Item
                 title={playerDisplayName(p)}
-                description={fullName !== '' ? fullName : undefined}
+                description={description !== '' ? description : undefined}
+                descriptionNumberOfLines={4}
                 left={(props) => <List.Icon {...props} icon="account-outline" />}
                 onPress={() => openEdit(p)}
                 right={() => (
@@ -186,6 +218,24 @@ export function PlayerManagementScreen() {
                         openEdit(p);
                       }}
                     />
+                    {shared.length > 0 && (
+                      <Menu.Item
+                        title={t('sync.linkMenu')}
+                        onPress={() => {
+                          setMenuForId(null);
+                          setLinkTarget(p);
+                        }}
+                      />
+                    )}
+                    {hasLinks && (
+                      <Menu.Item
+                        title={t('sync.unlinkMenu')}
+                        onPress={() => {
+                          setMenuForId(null);
+                          setUnlinkTarget(p);
+                        }}
+                      />
+                    )}
                     <Menu.Item
                       title={t('players.deleteMenu')}
                       disabled={referencedIds.has(p.id)}
@@ -276,6 +326,36 @@ export function PlayerManagementScreen() {
           </Dialog.Actions>
         </Dialog>
       </Portal>
+      {linkTarget !== null && (
+        <LinkPlayerDialog
+          player={linkTarget}
+          shared={shared}
+          players={players}
+          onDone={() => {
+            setLinkTarget(null);
+            reloadGroups();
+          }}
+        />
+      )}
+      {unlinkTarget !== null && (
+        <UnlinkPlayerDialog
+          player={unlinkTarget}
+          shared={shared}
+          onDone={() => {
+            setUnlinkTarget(null);
+            // Loesen legt einen neuen lokalen Spieler an.
+            void refresh();
+            reloadGroups();
+          }}
+        />
+      )}
+      {renameAsk !== null && (
+        <RenameInGroupsDialog
+          queue={renameAsk.queue}
+          newName={renameAsk.newName}
+          onDone={closeRenameAsk}
+        />
+      )}
       <Snackbar
         visible={snackbarMessage !== null}
         onDismiss={() => setSnackbarMessage(null)}

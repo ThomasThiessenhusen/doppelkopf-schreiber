@@ -9,6 +9,7 @@ import {
 } from '@/domain/models/sheetGroup';
 import { repositories } from '@/application/stores/repositories';
 import { useSheetListStore } from '@/application/stores/sheetListStore';
+import { useSyncStore } from '@/application/sync/syncStore';
 
 export interface SheetGroupListState {
   loading: boolean;
@@ -81,6 +82,8 @@ export const useSheetGroupListStore = create<SheetGroupListState>((set, get) => 
   },
 
   async deleteWithSheetsDecoupled(id) {
+    // Lokal abkoppeln: nichts davon wird gesendet.
+    await useSyncStore.getState().detachLocal(id);
     const allSheets = await repositories.gameSheet().loadAll();
     const sheetListStore = useSheetListStore.getState();
     for (const sheet of allSheets) {
@@ -95,6 +98,7 @@ export const useSheetGroupListStore = create<SheetGroupListState>((set, get) => 
   },
 
   async deleteWithSheetsCascaded(id) {
+    await useSyncStore.getState().detachLocal(id);
     const allSheets = await repositories.gameSheet().loadAll();
     for (const sheet of allSheets) {
       if (sheet.groupId === id) {
