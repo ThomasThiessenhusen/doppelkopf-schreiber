@@ -43,6 +43,11 @@ export interface OutboxEntry {
   seqNo: number;
   change: ChangeInput;
   decision: Decision | null;
+  /**
+   * Id des vorherigen eigenen Ausgangseintrags derselben Entitaet (`kind:entityId`), der beim
+   * Erfassen noch im Ausgang lag; `baseVersion` ist dann bis zur Bestaetigung nur Platzhalter.
+   */
+  chainedTo: string | null;
 }
 
 export function sharedGroupStateToJson(s: SharedGroupState): Record<string, unknown> {
@@ -84,6 +89,7 @@ export function outboxEntryToJson(e: OutboxEntry): Record<string, unknown> {
     seqNo: e.seqNo,
     change: e.change,
     decision: e.decision,
+    chainedTo: e.chainedTo,
   };
 }
 
@@ -94,5 +100,6 @@ export function outboxEntryFromJson(json: Record<string, unknown>): OutboxEntry 
     seqNo: json['seqNo'] as number,
     change: json['change'] as ChangeInput,
     decision: (json['decision'] as Decision | null | undefined) ?? null,
+    chainedTo: (json['chainedTo'] as string | null | undefined) ?? null,
   };
 }

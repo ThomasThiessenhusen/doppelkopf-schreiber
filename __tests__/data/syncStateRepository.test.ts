@@ -24,7 +24,7 @@ function change(id: string): ChangeInput {
 }
 
 function entry(id: string, groupId: string, seqNo: number): OutboxEntry {
-  return { id, groupId, seqNo, change: change(id), decision: null };
+  return { id, groupId, seqNo, change: change(id), decision: null, chainedTo: null };
 }
 
 function group(): SharedGroupState {
@@ -90,6 +90,7 @@ describe('SyncStateRepository', () => {
     const e: OutboxEntry = {
       ...entry('c1', 'grp1', 1),
       decision: { kind: 'numberTaken', currentGameNumber: 4, byDevice: null },
+      chainedTo: 'c0',
     };
     await createLocalSyncStateRepository(storage).saveOutboxEntry(e);
     expect(await createLocalSyncStateRepository(storage).loadOutbox('grp1')).toEqual([e]);
