@@ -40,6 +40,10 @@ export const repositories = {
   player: (): PlayerRepository => _player,
   settings: (): SettingsRepository => _settings,
   sheetGroup: (): SheetGroupRepository => _sheetGroup,
+  /** Inneres Repository ohne Aenderungserfassung (Abgleich schreibt nur hierueber). */
+  rawGameSheet: (): GameSheetRepository => _gameSheet,
+  /** Inneres Repository ohne Aenderungserfassung (Abgleich schreibt nur hierueber). */
+  rawSheetGroup: (): SheetGroupRepository => _sheetGroup,
   syncState: (): SyncStateRepository => _syncState,
   storage: (): LocalStorage => _storage,
 };

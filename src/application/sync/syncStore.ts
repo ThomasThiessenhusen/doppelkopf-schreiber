@@ -1,0 +1,336 @@
+import { create } from 'zustand';
+
+import { repositories } from '@/application/stores/repositories';
+import type { Notice, PlayerQuestion } from '@/application/sync/applyRemote';
+import {
+  discardWithChain,
+  relinkChain,
+  resolveNumberTaken as resolveNumberTakenEntry,
+  resolveVersionConflict as resolveVersionConflictEntry,
+} from '@/application/sync/outbox';
+import { rebuildRounds } from '@/application/sync/payloads';
+import { runSync, type RunResult } from '@/application/sync/syncRunner';
+import { createSyncApi, type SyncApi } from '@/data/sync/syncApi';
+import type { OutboxEntry } from '@/data/sync/syncState';
+import { allGames } from '@/domain/models/gameSheet';
+import { createPlayer } from '@/domain/models/player';
+
+export type GroupSyncView = {
+  status: 'idle' | 'syncing' | 'offline' | 'unshared';
+  lastSyncAt: Date | null;
+  decisions: OutboxEntry[];
+  question: PlayerQuestion | null;
+  notices: Notice[];
+};
+
+export type FocusMode = 'sheetOpen' | 'foreground' | 'background';
+
+export type QuestionAnswer = { link: string } | { createNew: string } | { mergeTo: string };
+
+export interface SyncStoreState {
+  byGroup: Record<string, GroupSyncView>;
+  /** Sofortiger Durchgang (laeuft schon einer, folgt direkt danach ein weiterer). */
+  syncNow: (groupId: string) => Promise<void>;
+  setFocus: (groupId: string | null, mode: FocusMode) => void;
+  resolveNumberTaken: (entryId: string, choice: 'append' | 'discard') => Promise<void>;
+  resolveVersionConflict: (entryId: string, choice: 'resend' | 'takeServer') => Promise<void>;
+  answerQuestion: (groupId: string, answer: QuestionAnswer) => Promise<void>;
+  dismissNotice: (groupId: string, index: number) => void;
+}
+
+/** Takt bei offenem Bogen der Gruppe bzw. sonst im Vordergrund. */
+export const FAST_INTERVAL_MS = 3000;
+export const SLOW_INTERVAL_MS = 60000;
+const BACKOFF_START_MS = 3000;
+const BACKOFF_MAX_MS = 60000;
+
+const EMPTY: GroupSyncView = {
+  status: 'idle',
+  lastSyncAt: null,
+  decisions: [],
+  question: null,
+  notices: [],
+};
+
+// --- Modulzustand (kein React) ---
+let api: SyncApi = createSyncApi();
+let focus: { groupId: string | null; mode: FocusMode } = { groupId: null, mode: 'background' };
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const failures = new Map<string, number>();
+const running = new Map<string, Promise<void>>();
+const again = new Set<string>();
+/** Erhoeht sich bei jedem Zuruecksetzen; alte Durchgaenge planen danach nichts mehr ein. */
+let generation = 0;
+
+function nameKey(name: string): string {
+  return name.trim().toLocaleLowerCase();
+}
+
+function intervalFor(groupId: string): number | null {
+  if (focus.mode === 'background') return null;
+  return focus.mode === 'sheetOpen' && focus.groupId === groupId
+    ? FAST_INTERVAL_MS
+    : SLOW_INTERVAL_MS;
+}
+
+function clearTimer(groupId: string): void {
+  const t = timers.get(groupId);
+  if (t !== undefined) clearTimeout(t);
+  timers.delete(groupId);
+}
+
+function schedule(groupId: string, delayMs: number): void {
+  clearTimer(groupId);
+  timers.set(
+    groupId,
+    setTimeout(() => {
+      timers.delete(groupId);
+      void useSyncStore.getState().syncNow(groupId);
+    }, delayMs),
+  );
+}
+
+/** Naechster Termin nach einem Durchgang; `null` = keiner. */
+function nextDelay(groupId: string, result: RunResult): number | null {
+  const interval = intervalFor(groupId);
+  if (interval === null || result.kind === 'unshared') return null;
+  if (result.kind === 'ok') {
+    failures.delete(groupId);
+    return interval;
+  }
+  if (result.kind === 'retryAfter') return result.seconds * 1000;
+  const n = (failures.get(groupId) ?? 0) + 1;
+  failures.set(groupId, n);
+  const backoff = Math.min(BACKOFF_START_MS * 2 ** (n - 1), BACKOFF_MAX_MS);
+  // Backoff macht den Takt nie schneller als im Normalbetrieb.
+  return Math.max(backoff, interval);
+}
+
+/** Sucht einen Ausgangseintrag in allen Gruppen. */
+async function findEntry(
+  entryId: string,
+): Promise<{ entry: OutboxEntry; all: readonly OutboxEntry[] }> {
+  for (const g of await repositories.syncState().loadAllGroups()) {
+    const all = await repositories.syncState().loadOutbox(g.groupId);
+    const entry = all.find((e) => e.id === entryId);
+    if (entry !== undefined) return { entry, all };
+  }
+  throw new Error(`Ausgangseintrag ${entryId} nicht gefunden`);
+}
+
+/**
+ * Ersetzt `entry` durch `replacement` (neue clientChangeId) und haengt wartende Folge-Eintraege
+ * um bzw. verwirft `entry` samt Kette — in einem Schritt (Ruling 7).
+ */
+async function replaceEntry(
+  entry: OutboxEntry,
+  all: readonly OutboxEntry[],
+  replacement: OutboxEntry | null,
+): Promise<void> {
+  const sync = repositories.syncState();
+  if (replacement === null) {
+    for (const id of discardWithChain(all, entry.id)) await sync.deleteOutboxEntry(id);
+    return;
+  }
+  await sync.saveOutboxEntry(replacement);
+  for (const e of relinkChain(all, entry.id, replacement.id)) await sync.saveOutboxEntry(e);
+  await sync.deleteOutboxEntry(entry.id);
+}
+
+/** Entfernt ein verworfenes, nie angenommenes Spiel aus dem lokalen Bogen (inneres Repository). */
+async function removeLocalGame(sheetId: string, gameId: string): Promise<void> {
+  const sheet = await repositories.rawGameSheet().load(sheetId);
+  if (sheet === null) return;
+  const games = [...allGames(sheet)].filter((g) => g.id !== gameId);
+  const count = sheet.playerIds.length === 5 ? 5 : 4;
+  await repositories.rawGameSheet().save({ ...sheet, rounds: rebuildRounds(games, count) });
+}
+
+export const useSyncStore = create<SyncStoreState>((set, get) => {
+  const patch = (groupId: string, p: Partial<GroupSyncView>): void => {
+    set((s) => ({
+      byGroup: { ...s.byGroup, [groupId]: { ...(s.byGroup[groupId] ?? EMPTY), ...p } },
+    }));
+  };
+
+  async function once(groupId: string): Promise<void> {
+    const gen = generation;
+    clearTimer(groupId);
+    patch(groupId, { status: 'syncing' });
+    let result: RunResult;
+    try {
+      result = await runSync(groupId, api);
+    } catch {
+      // Unerwarteter Fehler (z. B. Speicher): wie offline behandeln, damit der Takt weiterlaeuft.
+      result = { kind: 'offline' };
+    }
+    if (gen !== generation) return;
+    switch (result.kind) {
+      case 'ok': {
+        const prev = get().byGroup[groupId] ?? EMPTY;
+        patch(groupId, {
+          status: 'idle',
+          lastSyncAt: new Date(),
+          decisions: result.decisions,
+          question: result.question,
+          notices: [...prev.notices, ...result.notices],
+        });
+        break;
+      }
+      case 'offline':
+        patch(groupId, { status: 'offline' });
+        break;
+      case 'retryAfter':
+        patch(groupId, { status: 'idle' });
+        break;
+      case 'unshared':
+        patch(groupId, { status: 'unshared' });
+        break;
+    }
+    const delay = nextDelay(groupId, result);
+    if (delay !== null && !again.has(groupId)) schedule(groupId, delay);
+  }
+
+  return {
+    byGroup: {},
+
+    syncNow(groupId) {
+      const cur = running.get(groupId);
+      if (cur !== undefined) {
+        again.add(groupId);
+        return cur;
+      }
+      const p = (async () => {
+        try {
+          do {
+            again.delete(groupId);
+            await once(groupId);
+          } while (again.has(groupId));
+        } finally {
+          running.delete(groupId);
+        }
+      })();
+      running.set(groupId, p);
+      return p;
+    },
+
+    setFocus(groupId, mode) {
+      const wasBackground = focus.mode === 'background';
+      focus = { groupId, mode };
+      if (mode === 'background') {
+        for (const id of [...timers.keys()]) clearTimer(id);
+        return;
+      }
+      const gen = generation;
+      void (async () => {
+        const groups = await repositories.syncState().loadAllGroups();
+        if (gen !== generation || focus.mode === 'background') return;
+        for (const g of groups) {
+          if (g.status === 'unshared') {
+            patch(g.groupId, { status: 'unshared' });
+            continue;
+          }
+          if (running.has(g.groupId)) continue;
+          if (wasBackground || g.groupId === groupId) schedule(g.groupId, 0);
+          else if (!timers.has(g.groupId)) schedule(g.groupId, intervalFor(g.groupId)!);
+        }
+      })();
+    },
+
+    async resolveNumberTaken(entryId, choice) {
+      const { entry, all } = await findEntry(entryId);
+      if (entry.decision?.kind !== 'numberTaken') throw new Error('keine offene Spielnummer-Frage');
+      const state = await repositories.syncState().loadGroup(entry.groupId);
+      const sheetId = entry.change.sheetId;
+      const known =
+        state !== null && sheetId !== null ? (state.gameOrder[sheetId]?.length ?? 0) : 0;
+      const expected = Math.max(entry.decision.currentGameNumber, known + 1);
+      await replaceEntry(entry, all, resolveNumberTakenEntry(entry, choice, expected));
+      if (choice === 'discard' && sheetId !== null) {
+        await removeLocalGame(sheetId, entry.change.entityId);
+      }
+      await get().syncNow(entry.groupId);
+    },
+
+    async resolveVersionConflict(entryId, choice) {
+      const { entry, all } = await findEntry(entryId);
+      if (entry.decision?.kind !== 'versionConflict')
+        throw new Error('kein offener Versionskonflikt');
+      await replaceEntry(
+        entry,
+        all,
+        resolveVersionConflictEntry(entry, choice, entry.decision.serverVersion),
+      );
+      await get().syncNow(entry.groupId);
+    },
+
+    async answerQuestion(groupId, answer) {
+      const question = get().byGroup[groupId]?.question ?? null;
+      if (question === null) throw new Error('keine offene Spielerfrage');
+      const sync = repositories.syncState();
+      const state = await sync.loadGroup(groupId);
+      if (state === null) throw new Error(`Gruppe ${groupId} ist nicht geteilt`);
+      const links = { ...state.playerLinks };
+      const players = await repositories.player().loadAll();
+
+      if (question.kind === 'newGroupPlayer' && 'link' in answer) {
+        if (!players.some((p) => p.id === answer.link))
+          throw new Error('lokaler Spieler unbekannt');
+        if (Object.values(links).some((l) => l.localPlayerId === answer.link)) {
+          throw new Error('lokaler Spieler ist in dieser Gruppe schon verknuepft');
+        }
+        links[question.groupPlayerId] = {
+          localPlayerId: answer.link,
+          groupName: question.groupName,
+        };
+      } else if (question.kind === 'newGroupPlayer' && 'createNew' in answer) {
+        const name = answer.createNew.trim();
+        if (name === '') throw new Error('Spielername fehlt');
+        if (players.some((p) => nameKey(p.playerName) === nameKey(name))) {
+          throw new Error(`Spielername ${name} ist schon vergeben`);
+        }
+        const created = createPlayer({ playerName: name });
+        await repositories.player().save(created);
+        links[question.groupPlayerId] = {
+          localPlayerId: created.id,
+          groupName: question.groupName,
+        };
+      } else if (question.kind === 'mergedGroupPlayers' && 'mergeTo' in answer) {
+        if (answer.mergeTo !== question.localA && answer.mergeTo !== question.localB) {
+          throw new Error('Ziel muss einer der beiden verknuepften Spieler sein');
+        }
+        // Beide Gruppen-IDs zeigen danach auf den gewaehlten lokalen Spieler.
+        for (const id of [question.keptGroupId, question.droppedGroupId]) {
+          const l = links[id];
+          if (l !== undefined) links[id] = { ...l, localPlayerId: answer.mergeTo };
+        }
+      } else {
+        throw new Error('Antwort passt nicht zur Frage');
+      }
+
+      await sync.saveGroup({ ...state, playerLinks: links });
+      patch(groupId, { question: null });
+      await get().syncNow(groupId);
+    },
+
+    dismissNotice(groupId, index) {
+      const cur = get().byGroup[groupId];
+      if (cur === undefined) return;
+      patch(groupId, { notices: cur.notices.filter((_, i) => i !== index) });
+    },
+  };
+});
+
+/**
+ * Test-Hilfe: ersetzt die SyncApi und setzt Takt, Backoff, Fokus und Store-Zustand zurueck.
+ */
+export function setSyncApiForTest(next: SyncApi): void {
+  api = next;
+  generation += 1;
+  for (const id of [...timers.keys()]) clearTimer(id);
+  failures.clear();
+  running.clear();
+  again.clear();
+  focus = { groupId: null, mode: 'background' };
+  useSyncStore.setState({ byGroup: {} });
+}
