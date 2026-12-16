@@ -89,6 +89,10 @@ npm run ios           # macOS
 
 Bei Dependency-Updates: in der anderen Umgebung gezielt `npm ci` + Plattform-Build nachziehen (siehe oben).
 
+## Offene Schritte auf dem Mac
+
+> **Auf macOS zuerst lesen:** [docs/todo-macos.md](docs/todo-macos.md) — Schritte, die nach dem Gruppen-Sync (Dezember 2026) auf dem Mac nachzuholen sind (npm ci, prebuild, iOS-Build, Test). Abschnitt loeschen, wenn erledigt.
+
 ## Weitere Doku
 
 - [docs/build-environments.md](docs/build-environments.md) — Setup-Details pro Umgebung (Android Studio, Xcode, Versionen).
