@@ -12,6 +12,7 @@ import {
   saveErrorText,
   syncStatusText,
 } from '@/presentation/screens/sync/decisionText';
+import { EntryGoneError, NoOpenQuestionError } from '@/application/sync/syncErrors';
 
 /** Minimaler t-Ersatz: sucht den Key in den de-Texten und setzt {{platzhalter}} ein. */
 function t(key: string, params?: Record<string, unknown>): string {
@@ -113,11 +114,10 @@ describe('noticeText', () => {
 });
 
 describe('isStaleResolveError', () => {
-  test('erkennt "nicht gefunden" und bereits geklaerte Eintraege', () => {
-    expect(isStaleResolveError(new Error('Ausgangseintrag c1 nicht gefunden'))).toBe(true);
-    expect(isStaleResolveError(new Error('keine offene Spielnummer-Frage'))).toBe(true);
-    expect(isStaleResolveError(new Error('kein offener Versionskonflikt'))).toBe(true);
-    expect(isStaleResolveError(new Error('kein abgelehnter Eintrag'))).toBe(true);
+  test('erkennt die typisierten Fehler, nicht den Text', () => {
+    expect(isStaleResolveError(new EntryGoneError('weg'))).toBe(true);
+    expect(isStaleResolveError(new NoOpenQuestionError())).toBe(true);
+    expect(isStaleResolveError(new Error('Ausgangseintrag c1 nicht gefunden'))).toBe(false);
     expect(isStaleResolveError(new Error('Speicher voll'))).toBe(false);
   });
 });

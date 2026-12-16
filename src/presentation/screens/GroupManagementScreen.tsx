@@ -117,7 +117,8 @@ export function GroupManagementScreen() {
       } else if (kind === 'deleteAll') {
         await deleteForAll(group.id, createSyncApi());
       } else {
-        await useSyncStore.getState().detachLocal(group.id);
+        // Ruling 32 (6): State bleibt als 'unshared' (Wiederbeitritt per Ruling 24 moeglich).
+        await useSyncStore.getState().unshareLocal(group.id);
       }
       setConfirm(null);
       await reloadSync();
@@ -307,7 +308,7 @@ export function GroupManagementScreen() {
                         }}
                       />
                     )}
-                    {info !== undefined && (
+                    {info !== undefined && info.state.status !== 'unshared' && (
                       <Menu.Item
                         title={t('sync.unshareMenu')}
                         onPress={() => {
@@ -399,6 +400,11 @@ export function GroupManagementScreen() {
                 ? t('groups.deleteBodyEmpty')
                 : t('groups.deleteBodyWithSheets', { count: deleteTarget !== null ? deleteSheetCount(deleteTarget) : 0 })}
             </Text>
+            {deleteTarget !== null && syncInfo[deleteTarget.id]?.admin === true && (
+              <Text variant="bodyMedium" style={{ marginTop: 12 }}>
+                {t('groups.deleteAdminWarning')}
+              </Text>
+            )}
           </Dialog.Content>
           <Dialog.Actions>
             <Button onPress={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
@@ -466,6 +472,9 @@ export function GroupManagementScreen() {
                   ? t('sync.deleteAllBody')
                   : t('sync.unshareBody')}
             </Text>
+            {confirm?.kind === 'unshare' && syncInfo[confirm.group.id]?.admin === true && (
+              <Text variant="bodyMedium">{t('sync.unshareAdminWarning')}</Text>
+            )}
             {confirmBusy && <ActivityIndicator />}
             {confirmError !== null && (
               <Text variant="bodyMedium" style={{ color: 'red' }}>

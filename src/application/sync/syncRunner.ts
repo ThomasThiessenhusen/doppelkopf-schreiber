@@ -21,6 +21,8 @@ export type RunResult =
       decisions: OutboxEntry[];
       /** Vom Durchgang gespeicherte oder geloeschte Boegen (Ruling 16 b). */
       changedSheetIds: string[];
+      /** Push-Runden-Grenze erreicht, Sendbares steht noch aus: sofort weiterer Durchgang. */
+      more: boolean;
     }
   | { kind: 'offline' }
   | { kind: 'retryAfter'; seconds: number }
@@ -32,8 +34,11 @@ export async function currentDeviceName(): Promise<string> {
   return name === null || name.trim() === '' ? 'Unbekannt' : name;
 }
 
-/** Sicherung gegen eine Endlosschleife, falls der Server Ergebnisse auslaesst. */
-const MAX_PUSH_ROUNDS = 1000;
+/**
+ * Push-Runden je Durchgang (Ruling 32 (5)): der Durchgang haelt den Gruppen-Lock, die Erfassung
+ * wartet darauf. Danach gibt er den Lock frei und meldet `more`; der Store setzt sofort fort.
+ */
+export const MAX_PUSH_ROUNDS = 5;
 
 /**
  * Ein Abgleich-Durchgang einer geteilten Gruppe: Ausgang senden (Pakete, bis nichts Sendbares mehr
@@ -47,7 +52,7 @@ export async function runSync(groupId: string, api: SyncApi): Promise<RunResult>
     return { kind: 'unshared', reason: 'not_found' };
   }
   // Ruling 18: Teilen noch nicht abgeschlossen -> weder senden noch lesen (kein falsches 404).
-  if (!loaded.serverCreated) return ok(groupId, [], null, []);
+  if (!loaded.serverCreated) return ok(groupId, [], null, [], false);
   let state: SharedGroupState = loaded;
 
   try {
@@ -73,14 +78,14 @@ export async function runSync(groupId: string, api: SyncApi): Promise<RunResult>
       state = r.state;
       notices.push(...r.notices);
       changed.push(...changedSheets(r));
-      if (r.question !== null) return ok(groupId, notices, r.question, changed);
+      if (r.question !== null) return ok(groupId, notices, r.question, changed, pushed.more);
     }
 
     const pulled = await api.pullAll(state.groupKey, state.lastSeq);
     const r = await applyAndSave(state, pulled.changes);
     notices.push(...r.notices);
     changed.push(...changedSheets(r));
-    return ok(groupId, notices, r.question, changed);
+    return ok(groupId, notices, r.question, changed, pushed.more);
   } catch (e) {
     if (e instanceof SyncOfflineError) return { kind: 'offline' };
     if (!(e instanceof SyncHttpError)) throw e;
@@ -106,6 +111,7 @@ async function ok(
   notices: Notice[],
   question: PlayerQuestion | null,
   changed: string[],
+  more: boolean,
 ): Promise<RunResult> {
   const outbox = await repositories.syncState().loadOutbox(groupId);
   return {
@@ -114,6 +120,7 @@ async function ok(
     question,
     decisions: outbox.filter((e) => e.decision !== null),
     changedSheetIds: [...new Set(changed)],
+    more,
   };
 }
 
@@ -126,14 +133,15 @@ async function ok(
 async function pushOutbox(
   start: SharedGroupState,
   api: SyncApi,
-): Promise<{ state: SharedGroupState; notices: Notice[] }> {
+): Promise<{ state: SharedGroupState; notices: Notice[]; more: boolean }> {
   const sync = repositories.syncState();
   const deviceName = await currentDeviceName();
   const notices: Notice[] = [];
   let state = start;
-  for (let round = 0; round < MAX_PUSH_ROUNDS; round++) {
+  for (let round = 0; ; round++) {
     const batch = nextBatch(await sync.loadOutbox(state.groupId));
     if (batch.length === 0) break;
+    if (round === MAX_PUSH_ROUNDS) return { state, notices, more: true };
     let res: PushResponse;
     try {
       res = await api.push(
@@ -167,7 +175,7 @@ async function pushOutbox(
     for (const id of out.remove) await sync.deleteOutboxEntry(id);
     if (out.remove.length === 0 && out.update.length === 0) break;
   }
-  return { state, notices };
+  return { state, notices, more: false };
 }
 
 /** Lokale Sicht fuer den Eingang (Ruling 14: offene Spiele = nicht in gameOrder, lokale Reihenfolge). */

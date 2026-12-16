@@ -45,6 +45,17 @@ describe('syncApi', () => {
     expect(calls[1]!.url).toBe(`${BASE}/api/v1/groups/abc/changes?after=1`);
   });
 
+  it('pullAll wirft, wenn hasMore ohne Fortschritt geliefert wird (keine Endlosschleife)', async () => {
+    const { fetchImpl, calls } = makeFetch([
+      jsonResponse(200, { seq: 5, changes: [], hasMore: true }),
+      jsonResponse(200, { seq: 5, changes: [], hasMore: true }),
+      jsonResponse(200, { seq: 5, changes: [], hasMore: false }),
+    ]);
+    const api = createSyncApi(fetchImpl, BASE);
+    await expect(api.pullAll('abc', 5)).rejects.toThrow('ohne Fortschritt');
+    expect(calls).toHaveLength(1);
+  });
+
   it('404 -> SyncHttpError status 404 error not_found', async () => {
     const { fetchImpl } = makeFetch([jsonResponse(404, { error: 'not_found' })]);
     const api = createSyncApi(fetchImpl, BASE);

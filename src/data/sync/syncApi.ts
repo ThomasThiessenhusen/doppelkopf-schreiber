@@ -117,6 +117,12 @@ export function createSyncApi(
         )) as PullResponse;
         all.push(...page.changes);
         if (!page.hasMore) return { seq: page.seq, changes: all };
+        // Schutz gegen eine Endlosschleife, falls der Server hasMore ohne Fortschritt liefert.
+        if (!(page.seq > cursor)) {
+          throw new Error(
+            `Server liefert hasMore ohne Fortschritt (seq ${page.seq}, after ${cursor})`,
+          );
+        }
         cursor = page.seq;
       }
     },

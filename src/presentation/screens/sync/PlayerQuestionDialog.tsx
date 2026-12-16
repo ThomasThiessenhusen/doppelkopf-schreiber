@@ -10,7 +10,7 @@ import { nameKey } from '@/application/sync/syncingRepositories';
 import { playerDisplayName, type Player } from '@/domain/models/player';
 import { useSyncTick } from '@/presentation/hooks/useSyncTick';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
-import { saveErrorText } from '@/presentation/screens/sync/decisionText';
+import { isStaleResolveError } from '@/presentation/screens/sync/decisionText';
 import {
   duplicateChoice,
   type DuplicateChoice,
@@ -139,7 +139,15 @@ function QuestionDialog({
     try {
       await useSyncStore.getState().answerQuestion(groupId, a);
     } catch (e) {
-      setError(saveErrorText(e, t));
+      if (isStaleResolveError(e)) {
+        // Frage inzwischen erledigt (z. B. auf anderem Weg beantwortet): nur neu abgleichen.
+        void useSyncStore
+          .getState()
+          .syncNow(groupId)
+          .catch((err: unknown) => console.warn('Abgleich fehlgeschlagen', err));
+      } else {
+        setError(linkErrorText(e, t));
+      }
     } finally {
       setBusy(false);
     }

@@ -32,6 +32,11 @@ describe('runSync', () => {
     await repositories.syncState().saveGroup(baseState());
     await repositories.syncState().saveOutboxEntry(addEntry(g, 1, 1));
     const api = fakeApi();
+    // Das Echo des eigenen Spiels reiht es in gameOrder ein (Ruling 32 (3)).
+    api.pullAll.mockImplementationOnce(async () => {
+      api.calls.push('pull');
+      return { seq: 1, changes: [gameRec(g, 1)] };
+    });
 
     const r = await runSync('grp', api);
 
@@ -40,7 +45,8 @@ describe('runSync', () => {
       notices: [],
       question: null,
       decisions: [],
-      changedSheetIds: [],
+      changedSheetIds: ['sh1'],
+      more: false,
     });
     expect(api.calls).toEqual(['push', 'pull']);
     expect(api.push.mock.calls[0]![1].map((c) => c.entityId)).toEqual([g.id]);
@@ -284,6 +290,7 @@ describe('runSync', () => {
     'Absturz %s dem State-Speichern in pushOutbox verliert keine gameOrder-Position',
     async (_l, writes) => {
       const g = mkGame();
+      await repositories.rawGameSheet().save(sheetWith([g]));
       await repositories.syncState().saveGroup(baseState());
       const first = addEntry(g, 1, 1);
       const fc = { ...first.change, clientChangeId: 'follow', expectedGameNumber: null };
@@ -325,6 +332,8 @@ describe('runSync', () => {
           ),
         ),
       }));
+      // Echos beider Aenderungen: das Spiel wird beim Lesen eingereiht (Ruling 32 (3)).
+      api.pullAll.mockResolvedValueOnce({ seq: 2, changes: [gameRec(g, 1), gameRec(g, 2)] });
       await runSync('grp', api);
 
       const state = (await repositories.syncState().loadGroup('grp'))!;

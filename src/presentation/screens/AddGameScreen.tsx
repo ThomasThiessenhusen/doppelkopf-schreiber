@@ -2,7 +2,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import type { RootStackParamList } from '@/navigation/types';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
 import { ScrollView, View } from 'react-native';
 import {
@@ -61,6 +61,7 @@ import {
   isFlagBlockedByConflict,
   mutuallyExclusiveCounterparts,
 } from '@/presentation/screens/addGame/flagConflicts';
+import { createSubmitGuard } from '@/presentation/screens/addGame/submitGuard';
 
 export interface AddGameScreenProps {
   sheetId: string;
@@ -119,6 +120,9 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
   const deleteGame = useSheetStore((s) => s.deleteGame);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Ruling 32 (5): ein zweiter Tipp waehrend des Speicherns legt kein zweites Spiel an.
+  const submitGuard = useRef(createSubmitGuard()).current;
+  const [submitting, setSubmitting] = useState(false);
   // Der Bogen bleibt waehrend der Eingabe "offen" (3-s-Takt seiner Gruppe).
   useGroupSync(sheet.groupId, 'sheetOpen');
 
@@ -656,7 +660,21 @@ function Loaded({ sheet, gameId }: { sheet: GameSheet; gameId?: string }) {
         </Text>
       )}
 
-      <Button mode="contained" icon="check" disabled={!canSubmit} onPress={() => void submit()}>
+      <Button
+        mode="contained"
+        icon="check"
+        disabled={!canSubmit || submitting}
+        onPress={() =>
+          void submitGuard(async () => {
+            setSubmitting(true);
+            try {
+              await submit();
+            } finally {
+              setSubmitting(false);
+            }
+          })
+        }
+      >
         {existing === null ? t('addGame.submitNew') : t('addGame.submitEdit')}
       </Button>
 

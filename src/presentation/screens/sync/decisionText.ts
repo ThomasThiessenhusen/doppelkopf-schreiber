@@ -1,5 +1,6 @@
 import type { Notice } from '@/application/sync/applyRemote';
 import { PayloadTooLargeError } from '@/application/sync/payloads';
+import { isStaleSyncError } from '@/application/sync/syncErrors';
 import type { GroupSyncView } from '@/application/sync/syncStore';
 import {
   NameTakenError,
@@ -87,8 +88,8 @@ export function noticeText(notice: Notice, t: TFunc): string {
  * (Ruling 31 d): dann nur neu laden, keine Fehlermeldung.
  */
 export function isStaleResolveError(e: unknown): boolean {
-  if (!(e instanceof Error)) return false;
-  return /nicht gefunden|keine offene|kein offener|kein abgelehnter/.test(e.message);
+  // Ruling 32: typisierte Fehler aus dem syncStore statt Textvergleich.
+  return isStaleSyncError(e);
 }
 
 /** Statuszeile im Bogen: synchron / nicht synchron seit HH:MM / nicht mehr geteilt / wird geteilt. */

@@ -205,10 +205,11 @@ describe('applyPushResults', () => {
     expect(out.remove).toEqual([e.id]);
     expect(out.update).toEqual([]);
     expect(out.state.versions['game:g9']).toBe(1);
-    expect(out.state.gameOrder['s1']).toEqual(['g9']);
+    // Ruling 32 (3): eingereiht wird erst beim Echo (Server-Reihenfolge).
+    expect(out.state.gameOrder['s1']).toBeUndefined();
   });
 
-  test('gameAdd haengt nur einmal an gameOrder an', () => {
+  test('gameAdd aendert gameOrder nicht (Echo reiht ein, Ruling 32)', () => {
     const e = entry(1, { entityId: 'g9', sheetId: 's1' });
     const st = state({ gameOrder: { s1: ['g1', 'g9'] } });
     const out = applyPushResults(st, [e], push(res(e.id, {})), []);

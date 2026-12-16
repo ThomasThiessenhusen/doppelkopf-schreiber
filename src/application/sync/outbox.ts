@@ -207,13 +207,11 @@ export function applyPushResults(
           }
         }
       }
-      if (c.kind === 'game' && c.sheetId !== null) {
+      // Ruling 32 (3): ein eigenes neues Spiel kommt erst mit seinem Echo beim Lesen in gameOrder,
+      // an der Stelle, die der Server vergeben hat (bis dahin offen, Ruling 14).
+      if (c.kind === 'game' && c.sheetId !== null && c.deleted) {
         const order = gameOrder[c.sheetId] ?? [];
-        if (c.deleted) {
-          gameOrder[c.sheetId] = order.filter((id) => id !== c.entityId);
-        } else if (isGameAdd(e) && !order.includes(c.entityId)) {
-          gameOrder[c.sheetId] = [...order, c.entityId];
-        }
+        gameOrder[c.sheetId] = order.filter((id) => id !== c.entityId);
       }
     } else if (r.status === 'number_taken') {
       update.push({

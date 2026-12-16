@@ -9,9 +9,16 @@ import {
   resolveVersionConflict as resolveVersionConflictEntry,
 } from '@/application/sync/outbox';
 import { withGroupLock } from '@/application/sync/groupLock';
-import { sheetWithGames } from '@/application/sync/payloads';
+import {
+  gameFromPayload,
+  sheetFromPayload,
+  sheetWithGames,
+  UnknownPlayerError,
+} from '@/application/sync/payloads';
+import { commitRewrite, planRewrite } from '@/application/sync/playerRewrite';
 import { emitSheetsChanged, subscribeSheetsChanged } from '@/application/sync/sheetEvents';
 import { resumeShare } from '@/application/sync/shareGroup';
+import { EntryGoneError, NoOpenQuestionError } from '@/application/sync/syncErrors';
 import { runSync, type RunResult } from '@/application/sync/syncRunner';
 import { createSyncApi, SyncHttpError, SyncOfflineError, type SyncApi } from '@/data/sync/syncApi';
 import type { OutboxEntry } from '@/data/sync/syncState';
@@ -46,6 +53,11 @@ export interface SyncStoreState {
   dismissNotice: (groupId: string, index: number) => void;
   /** Lokal abkoppeln: Sync-Daten und Ausgang der Gruppe loeschen (nichts wird gesendet). */
   detachLocal: (groupId: string) => Promise<void>;
+  /**
+   * "Nicht mehr teilen" (Ruling 32 (6)): Status 'unshared', Ausgang verworfen (nichts wird
+   * gesendet); der State bleibt, damit ein Wiederbeitritt per Ruling 24 moeglich ist.
+   */
+  unshareLocal: (groupId: string) => Promise<void>;
 }
 
 /** Takt bei offenem Bogen der Gruppe bzw. sonst im Vordergrund. */
@@ -125,7 +137,7 @@ async function findEntry(
     const entry = all.find((e) => e.id === entryId);
     if (entry !== undefined) return { entry, all };
   }
-  throw new Error(`Ausgangseintrag ${entryId} nicht gefunden`);
+  throw new EntryGoneError(`Ausgangseintrag ${entryId} nicht gefunden`);
 }
 
 /**
@@ -175,6 +187,71 @@ async function replaceEntry(
   await sync.saveOutboxEntry(replacement);
   for (const e of relinkChain(all, entry.id, replacement.id)) await sync.saveOutboxEntry(e);
   await sync.deleteOutboxEntry(entry.id);
+}
+
+/**
+ * Ruling 32 (2): "Meinen Stand erneut senden" schreibt den eigenen Stand lokal zurueck (der Pull hat
+ * ihn mit dem fremden ueberschrieben; das Echo nach dem Senden wird uebersprungen). Massgeblich ist
+ * das letzte eigene Kettenglied derselben Entitaet. Der Aufrufer haelt den Gruppen-Lock.
+ */
+async function writeBackOwn(entry: OutboxEntry, all: readonly OutboxEntry[]): Promise<void> {
+  const c = entry.change;
+  const chain = new Set(discardWithChain(all, entry.id));
+  const last =
+    all
+      .filter(
+        (e) => chain.has(e.id) && e.change.kind === c.kind && e.change.entityId === c.entityId,
+      )
+      .sort((a, b) => b.seqNo - a.seqNo)[0] ?? entry;
+  const state = await repositories.syncState().loadGroup(entry.groupId);
+  if (state === null) return;
+  const toLocal = new Map(
+    Object.entries(state.playerLinks).map(([g, l]) => [g, l.localPlayerId] as const),
+  );
+  const sheets = repositories.rawGameSheet();
+  try {
+    if (c.kind === 'game' && c.sheetId !== null) {
+      const sheet = await sheets.load(c.sheetId);
+      if (sheet === null || sheet.groupId !== entry.groupId) return;
+      const games = [...allGames(sheet)];
+      const i = games.findIndex((g) => g.id === c.entityId);
+      if (i < 0) return;
+      if (last.change.deleted) games.splice(i, 1);
+      else games[i] = gameFromPayload(c.entityId, last.change.payload, toLocal);
+      await sheets.save({ ...sheetWithGames(sheet, games), dirty: false });
+      emitSheetsChanged([sheet.id]);
+    } else if (c.kind === 'sheet') {
+      const sheet = await sheets.load(c.entityId);
+      if (sheet === null || sheet.groupId !== entry.groupId) return;
+      if (last.change.deleted) {
+        await sheets.delete(sheet.id);
+      } else {
+        const own = sheetFromPayload(sheet.id, entry.groupId, last.change.payload, toLocal, [
+          ...allGames(sheet),
+        ]);
+        await sheets.save({ ...own, updatedAt: sheet.updatedAt });
+      }
+      emitSheetsChanged([sheet.id]);
+    }
+  } catch (e) {
+    // Nicht uebersetzbar (Spieler-Verknuepfung inzwischen weg): Senden nicht blockieren.
+    if (!(e instanceof UnknownPlayerError)) throw e;
+    console.warn('Eigener Stand nicht lokal darstellbar', e);
+  }
+}
+
+/**
+ * true, wenn das Loeschen eines Bogens der Gruppe `fromGroupId` bzw. sein Verschieben nach
+ * `toGroupId` den Bogen bei allen Mitspielern entfernt (Gruppe geteilt, Ruling 32 (1)).
+ */
+export async function removalReachesOthers(
+  fromGroupId: string | null,
+  action: { kind: 'delete' } | { kind: 'move'; toGroupId: string | null },
+): Promise<boolean> {
+  if (fromGroupId === null) return false;
+  if (action.kind === 'move' && action.toGroupId === fromGroupId) return false;
+  const state = await repositories.syncState().loadGroup(fromGroupId);
+  return state !== null && state.status === 'shared';
 }
 
 /** Entfernt ein verworfenes, nie angenommenes Spiel aus dem lokalen Bogen (inneres Repository). */
@@ -260,6 +337,8 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
         break;
     }
     if (sharing && result.kind !== 'ok') patch(groupId, { status: 'sharing' });
+    // Ruling 32 (5): Push-Grenze erreicht -> sofort weiterer Durchgang (Lock ist dazwischen frei).
+    if (result.kind === 'ok' && result.more) again.add(groupId);
     const delay = nextDelay(groupId, result);
     if (delay !== null && !again.has(groupId)) schedule(groupId, delay);
   }
@@ -279,7 +358,14 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
       }
       throw e;
     }
-    return { kind: 'ok', notices: [], question: null, decisions: [], changedSheetIds: [] };
+    return {
+      kind: 'ok',
+      notices: [],
+      question: null,
+      decisions: [],
+      changedSheetIds: [],
+      more: false,
+    };
   }
 
   return {
@@ -331,7 +417,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
     async resolveNumberTaken(entryId, choice) {
       const groupId = await withEntry(entryId, async (entry, all) => {
         if (entry.decision?.kind !== 'numberTaken') {
-          throw new Error('keine offene Spielnummer-Frage');
+          throw new EntryGoneError('keine offene Spielnummer-Frage');
         }
         if (choice === 'discard') {
           await discardEntry(entry, all);
@@ -350,8 +436,9 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
     async resolveVersionConflict(entryId, choice) {
       const groupId = await withEntry(entryId, async (entry, all) => {
         if (entry.decision?.kind !== 'versionConflict') {
-          throw new Error('kein offener Versionskonflikt');
+          throw new EntryGoneError('kein offener Versionskonflikt');
         }
+        if (choice === 'resend') await writeBackOwn(entry, all);
         await replaceEntry(
           entry,
           all,
@@ -363,7 +450,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
 
     async resolveRejected(entryId) {
       const groupId = await withEntry(entryId, async (entry, all) => {
-        if (entry.decision?.kind !== 'rejected') throw new Error('kein abgelehnter Eintrag');
+        if (entry.decision?.kind !== 'rejected') throw new EntryGoneError('kein abgelehnter Eintrag');
         await discardEntry(entry, all);
       });
       await get().syncNow(groupId);
@@ -372,12 +459,13 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
     async answerQuestion(groupId, answer) {
       await withGroupLock(groupId, async () => {
         const question = get().byGroup[groupId]?.question ?? null;
-        if (question === null) throw new Error('keine offene Spielerfrage');
+        if (question === null) throw new NoOpenQuestionError();
         const sync = repositories.syncState();
         const state = await sync.loadGroup(groupId);
         if (state === null) throw new Error(`Gruppe ${groupId} ist nicht geteilt`);
         const links = { ...state.playerLinks };
         const players = await repositories.player().loadAll();
+        let rewrite: Awaited<ReturnType<typeof planRewrite>> = [];
 
         if (question.kind === 'newGroupPlayer' && 'link' in answer) {
           if (!players.some((p) => p.id === answer.link))
@@ -415,11 +503,16 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
           if (dropped !== undefined) {
             links[question.droppedGroupId] = { ...dropped, aliasOf: question.keptGroupId };
           }
+          // Ruling 32 (4): die Boegen der Gruppe nennen danach nur noch den gewaehlten Spieler
+          // (die Zusammenfuehr-Updates kamen schon mit dem anderen an); nichts wird gesendet.
+          const other = answer.mergeTo === question.localA ? question.localB : question.localA;
+          rewrite = await planRewrite(groupId, other, answer.mergeTo);
         } else {
           throw new Error('Antwort passt nicht zur Frage');
         }
 
-        await sync.saveGroup({ ...state, playerLinks: links });
+        await commitRewrite(state, { ...state, playerLinks: links }, [], rewrite);
+        if (rewrite.length > 0) emitSheetsChanged(rewrite.map((p) => p.after.id));
         patch(groupId, { question: null });
       });
       await get().syncNow(groupId);
@@ -446,6 +539,23 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
         const { [groupId]: _removed, ...rest } = s.byGroup;
         return { byGroup: rest };
       });
+    },
+
+    async unshareLocal(groupId) {
+      await withGroupLock(groupId, async () => {
+        const sync = repositories.syncState();
+        const state = await sync.loadGroup(groupId);
+        if (state === null) return;
+        // Zuerst der Status: 'unshared' wird weder abgeglichen noch erfasst. pendingKey weg, damit
+        // keine Schluesselerneuerung die Gruppe wieder auf 'shared' setzt (Ruling 28 a).
+        await sync.saveGroup({ ...state, status: 'unshared', pendingKey: null });
+        for (const e of await sync.loadOutbox(groupId)) await sync.deleteOutboxEntry(e.id);
+      });
+      again.delete(groupId);
+      await running.get(groupId);
+      clearTimer(groupId);
+      failures.delete(groupId);
+      patch(groupId, { status: 'unshared', decisions: [], question: null });
     },
   };
 });

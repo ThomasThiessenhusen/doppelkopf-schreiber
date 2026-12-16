@@ -140,6 +140,7 @@ export function applyRemote(
     const rec = ordered[i]!;
     const key: EntityKey = `${rec.kind}:${rec.entityId}`;
     if (has(versions, key) && rec.version <= versions[key]!) {
+      placeEcho(rec);
       lastSeq = Math.max(lastSeq, rec.seq);
       continue;
     }
@@ -337,6 +338,23 @@ export function applyRemote(
     const i = sheetsToDelete.indexOf(id);
     if (i >= 0) sheetsToDelete.splice(i, 1);
     touched.add(id);
+  }
+
+  /**
+   * Echo eines eigenen neuen Spiels (Ruling 32 (3)): es wird hier, in Server-Reihenfolge, in
+   * gameOrder eingereiht; das lokale Spiel bleibt unveraendert. Sonst ignoriert.
+   */
+  function placeEcho(rec: ChangeRecord): void {
+    if (rec.kind !== 'game' || rec.deleted || rec.sheetId === null) return;
+    const sheetId = rec.sheetId;
+    if (FORBIDDEN_IDS.has(sheetId) || FORBIDDEN_IDS.has(rec.entityId)) return;
+    const sheet = sheets.get(sheetId);
+    if (sheet === undefined || sheet.groupId !== state.groupId) return;
+    if (!gamesOf(sheetId).has(rec.entityId)) return;
+    const order = has(gameOrder, sheetId) ? gameOrder[sheetId]! : (gameOrder[sheetId] = []);
+    if (order.includes(rec.entityId)) return;
+    order.push(rec.entityId);
+    touched.add(sheetId);
   }
 
   /** Wirft bei nicht anwendbarem Eintrag (Bogen lokal unbekannt, Ruling 10): wird als Notice gemeldet. */

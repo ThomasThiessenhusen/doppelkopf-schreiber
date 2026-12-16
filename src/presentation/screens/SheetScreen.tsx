@@ -61,6 +61,7 @@ import { effectiveSubstitutions, type Substitution } from '@/domain/models/subst
 import { playerDisplayName } from '@/domain/models/player';
 import { SubstitutionsDialog } from '@/presentation/screens/sheet/SubstitutionsDialog';
 import { StaleSheetError } from '@/application/sync/syncingRepositories';
+import { removalReachesOthers } from '@/application/sync/syncStore';
 import { useGroupSync } from '@/presentation/hooks/useGroupSync';
 import { DecisionDialogs } from '@/presentation/screens/sync/DecisionDialogs';
 import { PlayerQuestionDialog } from '@/presentation/screens/sync/PlayerQuestionDialog';
@@ -241,9 +242,32 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
   const [groupNewName, setGroupNewName] = useState('');
   const [groupNewType, setGroupNewType] = useState<GroupType>(GroupType.season);
 
+  /** Ziel eines Gruppenwechsels, der den Bogen aus einer geteilten Gruppe nimmt (Rueckfrage). */
+  const [moveConfirm, setMoveConfirm] = useState<{ toGroupId: string | null } | null>(null);
+
+  /**
+   * Ruling 32 (1): nimmt der Wechsel den Bogen aus einer geteilten Gruppe, wird er bei allen
+   * Mitspielern entfernt — erst nach Rueckfrage.
+   */
+  async function moveToGroup(toGroupId: string | null) {
+    let shared = false;
+    try {
+      shared = await removalReachesOthers(sheet.groupId, { kind: 'move', toGroupId });
+    } catch (e) {
+      // Im Zweifel nachfragen.
+      console.warn('Sync-Status nicht lesbar', e);
+      shared = sheet.groupId !== toGroupId;
+    }
+    if (shared) {
+      setMoveConfirm({ toGroupId });
+      return;
+    }
+    await guard(setGroup(toGroupId));
+  }
+
   async function pickExistingGroup(g: SheetGroup | null) {
     setGroupPickerOpen(false);
-    await guard(setGroup(g?.id ?? null));
+    await moveToGroup(g?.id ?? null);
   }
   function startCreateGroup() {
     setGroupPickerOpen(false);
@@ -259,7 +283,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
     }
     const created = await createGroup({ name, type: groupNewType });
     setGroupNewOpen(false);
-    await guard(setGroup(created.id));
+    await moveToGroup(created.id);
   }
 
   const openRename = useCallback(() => {
@@ -675,6 +699,26 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
             <Button onPress={() => setGroupNewOpen(false)}>{t('common.cancel')}</Button>
             <Button mode="contained" onPress={() => void submitCreateGroup()}>
               {t('sheet.groupCreate')}
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
+
+        <Dialog visible={moveConfirm !== null} onDismiss={() => setMoveConfirm(null)}>
+          <Dialog.Title>{t('sheet.moveSharedTitle')}</Dialog.Title>
+          <Dialog.Content>
+            <Text variant="bodyMedium">{t('sheet.moveSharedBody')}</Text>
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button onPress={() => setMoveConfirm(null)}>{t('common.cancel')}</Button>
+            <Button
+              mode="contained"
+              onPress={() => {
+                const target = moveConfirm;
+                setMoveConfirm(null);
+                if (target !== null) void guard(setGroup(target.toGroupId));
+              }}
+            >
+              {t('sheet.moveSharedConfirm')}
             </Button>
           </Dialog.Actions>
         </Dialog>
