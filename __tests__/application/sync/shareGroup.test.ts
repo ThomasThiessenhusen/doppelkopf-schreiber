@@ -4,6 +4,7 @@ import {
   inviteLink,
   newSecret,
   resumeShare,
+  ShareCheckError,
   shareGroup,
   webJoinLink,
 } from '@/application/sync/shareGroup';
@@ -295,9 +296,58 @@ describe('shareGroup', () => {
 
   test('Probleme verhindern das Teilen', async () => {
     await repositories.rawGameSheet().save(sheetWith(games(101)));
-    await expect(shareGroup('grp', api)).rejects.toThrow();
+    await expect(shareGroup('grp', api)).rejects.toThrow(ShareCheckError);
     expect(api.createGroup).not.toHaveBeenCalled();
     expect(await repositories.syncState().loadGroup('grp')).toBeNull();
+  });
+
+  test('zu lange Notiz verhindert das Teilen ohne etwas zu speichern', async () => {
+    const long = { ...mkGame(), note: 'n'.repeat(20000) };
+    await repositories.rawGameSheet().save(sheetWith([mkGame(), long]));
+
+    expect(await checkShareable('grp')).toEqual([
+      { kind: 'payloadTooLarge', sheetId: 'sh1', gameId: long.id },
+    ]);
+    await expect(shareGroup('grp', api)).rejects.toThrow(ShareCheckError);
+    expect(api.createGroup).not.toHaveBeenCalled();
+    expect(await repositories.syncState().loadGroup('grp')).toBeNull();
+    expect(await outbox()).toEqual([]);
+  });
+
+  test('Spiel mit unbekanntem Spieler verhindert das Teilen', async () => {
+    const bad = { ...mkGame(), rePlayerIds: ['l1', 'fremd'] };
+    await repositories.rawGameSheet().save(sheetWith([bad]));
+
+    expect(await checkShareable('grp')).toEqual([
+      { kind: 'unknownPlayer', sheetId: 'sh1', gameId: bad.id },
+    ]);
+    await expect(shareGroup('grp', api)).rejects.toThrow(ShareCheckError);
+    expect(await repositories.syncState().loadGroup('grp')).toBeNull();
+  });
+
+  test('Fortsetzen loescht auf dem Server einen inzwischen lokal geloeschten Bogen', async () => {
+    await repositories.rawGameSheet().save(sheetWith([mkGame()]));
+    await repositories.rawGameSheet().save({
+      ...sheetWith([], 'sh2'),
+      createdAt: new Date('2027-01-01T00:00:00.000Z'),
+    });
+    const orig = api.createGroup.getMockImplementation()!;
+    api.createGroup.mockImplementationOnce(async (req) => {
+      await orig(req);
+      throw new SyncOfflineError();
+    });
+    await expect(shareGroup('grp', api)).rejects.toThrow(SyncOfflineError);
+    const firstInitial = [...api.created.values()][0]!.initial;
+    expect(firstInitial.map((c) => c.entityId)).toContain('sh2');
+
+    // Lokal geloescht (erfasstes sheetDelete wird beim Fortsetzen mit dem Ausgang verworfen).
+    await repositories.gameSheet().delete('sh2');
+    await resumeShare('grp', api);
+
+    const sheets = (await outbox()).filter((e) => e.change.kind === 'sheet').map((e) => e.change);
+    expect(sheets.map((c) => [c.entityId, c.deleted, c.baseVersion, c.payload])).toEqual([
+      ['sh2', true, 1, null],
+    ]);
   });
 
   test('Vor- und Nachname stehen in keinem gesendeten Payload', async () => {

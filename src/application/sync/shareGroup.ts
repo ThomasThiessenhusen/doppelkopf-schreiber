@@ -4,7 +4,14 @@ import { repositories } from '@/application/stores/repositories';
 import type { SheetOp } from '@/application/sync/captureChanges';
 import { withGroupLock } from '@/application/sync/groupLock';
 import { opsToEntries } from '@/application/sync/outbox';
-import { groupToPayload, playerToPayload, sheetToPayload } from '@/application/sync/payloads';
+import {
+  gameToPayload,
+  groupToPayload,
+  PayloadTooLargeError,
+  playerToPayload,
+  sheetToPayload,
+  UnknownPlayerError,
+} from '@/application/sync/payloads';
 import { MAX_GAMES_PER_SHEET, MAX_SHEETS_PER_GROUP } from '@/application/sync/syncingRepositories';
 import { newId } from '@/core/id';
 import { SYNC_BASE_URL, type SyncApi } from '@/data/sync/syncApi';
@@ -25,7 +32,11 @@ export type ShareProblem =
   | { kind: 'tooManySheets'; count: number }
   | { kind: 'sheetTooLong'; sheetId: string; title: string | null; games: number }
   | { kind: 'tooManyEntries'; count: number }
-  | { kind: 'noDisplayName' };
+  | { kind: 'noDisplayName' }
+  /** Bogen- (gameId null) oder Spiel-Payload > 16 KB (z. B. lange Notiz). */
+  | { kind: 'payloadTooLarge'; sheetId: string; gameId: string | null }
+  /** Bogen oder Spiel verweist auf einen Spieler, der weder Mitspieler noch Vertretung ist. */
+  | { kind: 'unknownPlayer'; sheetId: string; gameId: string | null };
 
 /** Die Gruppe kann (noch) nicht geteilt werden; `problems` nennt die Gruende. */
 export class ShareCheckError extends Error {
@@ -109,7 +120,32 @@ export async function checkShareable(groupId: string): Promise<ShareProblem[]> {
   const entries = 1 + players.length + sheets.length + gameTotal;
   if (entries > MAX_ENTRIES_PER_GROUP) problems.push({ kind: 'tooManyEntries', count: entries });
   if ((await displayName()) === null) problems.push({ kind: 'noDisplayName' });
+  problems.push(...payloadProblems(sheets, players));
   return problems;
+}
+
+/**
+ * Baut alle Bogen- und Spiel-Payloads probeweise (Ruling 20 a), mit derselben Uebersetzung wie das
+ * Teilen: jeder referenzierte lokale Spieler bekommt eine Gruppen-ID.
+ */
+function payloadProblems(sheets: readonly GameSheet[], players: readonly Player[]): ShareProblem[] {
+  const toGroup = new Map(players.map((p) => [p.id, newId()]));
+  const out: ShareProblem[] = [];
+  const probe = (sheetId: string, gameId: string | null, build: () => unknown): void => {
+    try {
+      build();
+    } catch (e) {
+      if (e instanceof PayloadTooLargeError) out.push({ kind: 'payloadTooLarge', sheetId, gameId });
+      else if (e instanceof UnknownPlayerError)
+        out.push({ kind: 'unknownPlayer', sheetId, gameId });
+      else throw e;
+    }
+  };
+  for (const s of sheets) {
+    probe(s.id, null, () => sheetToPayload(s, toGroup));
+    for (const g of allGames(s)) probe(s.id, g.id, () => gameToPayload(g, toGroup));
+  }
+  return out;
 }
 
 /** Lokale -> Gruppen-Spieler-ID (ohne Aliase). */
@@ -161,7 +197,7 @@ export async function shareGroup(groupId: string, api: SyncApi): Promise<{ invit
   return { inviteLink: inviteLink(key) };
 }
 
-/** Setzt ein abgebrochenes Teilen fort (syncStore beim Start); sonst nichts. */
+/** Setzt ein abgebrochenes Teilen fort (syncStore statt eines Durchgangs, Ruling 20 c). */
 export async function resumeShare(groupId: string, api: SyncApi): Promise<void> {
   const state = await repositories.syncState().loadGroup(groupId);
   if (state === null || state.status !== 'shared' || state.serverCreated) return;
@@ -244,6 +280,8 @@ async function shareLocked(groupId: string, api: SyncApi): Promise<string> {
   // denn eine Wiederholung legt nichts neu an und das damalige initial kann anders gewesen sein.
   const versions: Record<EntityKey, number> = {};
   const serverPayload = new Map<EntityKey, string>();
+  /** Auf dem Server lebende Boegen (nur beim Fortsetzen bekannt). */
+  const serverSheets = new Map<string, boolean>();
   let lastSeq = created.seq;
   if (resume) {
     const pulled = await api.pullAll(state.groupKey, 0);
@@ -251,6 +289,9 @@ async function shareLocked(groupId: string, api: SyncApi): Promise<string> {
     for (const r of pulled.changes) {
       const k: EntityKey = `${r.kind}:${r.entityId}`;
       if (r.version >= (versions[k] ?? 0)) serverPayload.set(k, JSON.stringify(r.payload));
+      if (r.kind === 'sheet' && r.version >= (versions[k] ?? 0)) {
+        serverSheets.set(r.entityId, !r.deleted);
+      }
       versions[k] = Math.max(versions[k] ?? 0, r.version);
     }
   } else {
@@ -280,6 +321,11 @@ async function shareLocked(groupId: string, api: SyncApi): Promise<string> {
   for (const s of sheets) {
     if (differs(`sheet:${s.id}`, sheetPayloads.get(s.id)))
       ops.push({ kind: 'sheetUpsert', sheet: s });
+  }
+  // Ruling 20 (b): inzwischen lokal geloeschte oder verschobene Boegen auch auf dem Server loeschen.
+  const local = new Set(sheets.map((s) => s.id));
+  for (const [sheetId, live] of serverSheets) {
+    if (live && !local.has(sheetId)) ops.push({ kind: 'sheetDelete', sheetId });
   }
   for (const s of sheets) {
     for (const game of allGames(s)) ops.push({ kind: 'gameAdd', sheetId: s.id, game });

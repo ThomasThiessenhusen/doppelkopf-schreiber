@@ -13,7 +13,7 @@ import { sheetWithGames } from '@/application/sync/payloads';
 import { emitSheetsChanged, subscribeSheetsChanged } from '@/application/sync/sheetEvents';
 import { resumeShare } from '@/application/sync/shareGroup';
 import { runSync, type RunResult } from '@/application/sync/syncRunner';
-import { createSyncApi, SyncOfflineError, type SyncApi } from '@/data/sync/syncApi';
+import { createSyncApi, SyncHttpError, SyncOfflineError, type SyncApi } from '@/data/sync/syncApi';
 import type { OutboxEntry } from '@/data/sync/syncState';
 import { allGames } from '@/domain/models/gameSheet';
 import { createPlayer } from '@/domain/models/player';
@@ -21,7 +21,8 @@ import { createPlayer } from '@/domain/models/player';
 export { subscribeSheetsChanged, withGroupLock };
 
 export type GroupSyncView = {
-  status: 'idle' | 'syncing' | 'offline' | 'unshared';
+  /** 'sharing': Teilen noch nicht abgeschlossen (Gruppe auf dem Server nicht sicher angelegt). */
+  status: 'idle' | 'syncing' | 'sharing' | 'offline' | 'unshared';
   lastSyncAt: Date | null;
   decisions: OutboxEntry[];
   question: PlayerQuestion | null;
@@ -195,11 +196,16 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
   async function once(groupId: string): Promise<void> {
     const gen = generation;
     clearTimer(groupId);
-    patch(groupId, { status: 'syncing' });
+    const state = await repositories.syncState().loadGroup(groupId);
+    // Ruling 20 (c): nicht fertig geteilte Gruppe -> Teilen fortsetzen statt abgleichen.
+    const sharing = state !== null && state.status === 'shared' && !state.serverCreated;
+    patch(groupId, { status: sharing ? 'sharing' : 'syncing' });
     let result: RunResult;
     let failure: Notice | null = null;
     try {
-      result = await withGroupLock(groupId, () => runSync(groupId, api));
+      result = sharing
+        ? await resumeOnce(groupId)
+        : await withGroupLock(groupId, () => runSync(groupId, api));
     } catch (e) {
       // Ruling 15 (e): unerwarteter Fehler (z. B. Speicher) nie still — Warnung, Hinweis, Backoff.
       console.warn('Abgleich fehlgeschlagen', groupId, e);
@@ -209,7 +215,10 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
     if (gen !== generation) return;
     if (failure !== null) {
       const prev = get().byGroup[groupId] ?? EMPTY;
-      patch(groupId, { notices: [...prev.notices, failure] });
+      // Gleicher Fehler bei jedem Wiederholen: Hinweis nur einmal.
+      if (prev.notices.at(-1)?.text !== failure.text) {
+        patch(groupId, { notices: [...prev.notices, failure] });
+      }
     }
     switch (result.kind) {
       case 'ok': {
@@ -234,24 +243,27 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
         patch(groupId, { status: 'unshared' });
         break;
     }
+    if (sharing && result.kind !== 'ok') patch(groupId, { status: 'sharing' });
     const delay = nextDelay(groupId, result);
     if (delay !== null && !again.has(groupId)) schedule(groupId, delay);
   }
 
-  /** Setzt ein abgebrochenes Teilen fort; Fehler nie still (Ruling 15 e). */
-  async function resumePendingShare(groupId: string): Promise<void> {
+  /**
+   * Setzt ein abgebrochenes Teilen fort (Ruling 20 c). Offline und 429 gehen in den normalen
+   * Backoff; andere Fehler wirft es (Hinweis + Backoff in `once`). Nach Erfolg stoesst das Teilen
+   * selbst den ersten Abgleich an.
+   */
+  async function resumeOnce(groupId: string): Promise<RunResult> {
     try {
       await resumeShare(groupId, api);
     } catch (e) {
-      if (e instanceof SyncOfflineError) {
-        patch(groupId, { status: 'offline' });
-        return;
+      if (e instanceof SyncOfflineError) return { kind: 'offline' };
+      if (e instanceof SyncHttpError && e.status === 429) {
+        return { kind: 'retryAfter', seconds: e.retryAfterS ?? 60 };
       }
-      console.warn('Teilen fortsetzen fehlgeschlagen', groupId, e);
-      const prev = get().byGroup[groupId] ?? EMPTY;
-      const text = e instanceof Error ? e.message : String(e);
-      patch(groupId, { notices: [...prev.notices, { kind: 'syncError', text }] });
+      throw e;
     }
+    return { kind: 'ok', notices: [], question: null, decisions: [], changedSheetIds: [] };
   }
 
   return {
@@ -291,11 +303,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
         for (const g of groups) {
           if (g.status === 'unshared') {
             patch(g.groupId, { status: 'unshared' });
-            continue;
-          }
-          if (!g.serverCreated) {
-            // Ruling 18: abgebrochenes Teilen beim Start (Rueckkehr in den Vordergrund) fortsetzen.
-            if (wasBackground) void resumePendingShare(g.groupId);
             continue;
           }
           if (running.has(g.groupId)) continue;

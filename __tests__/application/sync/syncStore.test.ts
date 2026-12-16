@@ -99,6 +99,47 @@ describe('syncStore Takt und Backoff', () => {
     expect(pullTimes(start)).toEqual([0, 60000, 120000]);
   });
 
+  test('nicht angelegte Gruppe zeigt Status sharing und wird mit Backoff fortgesetzt', async () => {
+    jest.useFakeTimers();
+    await repositories.rawSheetGroup().save({
+      id: 'grp',
+      name: 'Stammtisch',
+      type: 'season',
+      createdAt: new Date('2026-12-01T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-01T10:00:00.000Z'),
+      dirty: false,
+    });
+    await repositories.settings().save({
+      ...(await repositories.settings().load()),
+      displayName: 'Anna',
+    });
+    await repositories.rawGameSheet().save(sheetWith([mkGame()]));
+    await repositories
+      .syncState()
+      .saveGroup(
+        baseState({ groupKey: 'a'.repeat(32), adminToken: 'b'.repeat(32), serverCreated: false }),
+      );
+    const start = Date.now();
+    const times: number[] = [];
+    let failing = 2;
+    api.createGroup.mockImplementation(async (req) => {
+      times.push(Date.now() - start);
+      if (failing-- > 0) throw new SyncOfflineError();
+      return { groupKey: req.groupKey, adminToken: req.adminToken, seq: req.initial.length };
+    });
+
+    useSyncStore.getState().setFocus('grp', 'sheetOpen');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(useSyncStore.getState().byGroup['grp']!.status).toBe('sharing');
+    await jest.advanceTimersByTimeAsync(3000);
+    expect(useSyncStore.getState().byGroup['grp']!.status).toBe('sharing');
+    await jest.advanceTimersByTimeAsync(6000);
+    expect(times).toEqual([0, 3000, 9000]);
+    expect((await repositories.syncState().loadGroup('grp'))!.serverCreated).toBe(true);
+    expect(useSyncStore.getState().byGroup['grp']!.status).toBe('idle');
+    expect(api.push).toHaveBeenCalled();
+  });
+
   test('beim Start wird ein abgebrochenes Teilen fortgesetzt', async () => {
     jest.useFakeTimers();
     await repositories.rawSheetGroup().save({
