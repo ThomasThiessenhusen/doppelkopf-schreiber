@@ -87,6 +87,7 @@ function view(sheet: GameSheet | null, over: Partial<LocalView> = {}): LocalView
     sheets: new Map(sheet === null ? [] : [[sheet.id, sheet]]),
     players: PLAYERS,
     pendingGames: new Map(),
+    group: null,
     ...over,
   };
 }
@@ -193,7 +194,7 @@ describe('applyRemote', () => {
     expect(rq.question).toEqual({
       kind: 'newGroupPlayer',
       groupPlayerId: 'g9',
-      groupName: ' spieler x ',
+      groupName: 'spieler x',
       sameNameLocalId: 'lx',
     });
     expect(rq.playersToCreate.map((p) => p.playerName)).toEqual(['Frei']);
@@ -254,7 +255,7 @@ describe('applyRemote', () => {
       view(null),
     );
     expect(r.question).toBeNull();
-    expect(r.state.playerLinks['g2']).toBeUndefined();
+    expect(r.state.playerLinks['g2']).toEqual({ localPlayerId: 'l1', groupName: 'B' });
     expect(r.state.playerLinks['g1']).toEqual({ localPlayerId: 'l1', groupName: 'A' });
   });
 
@@ -307,5 +308,127 @@ describe('applyRemote', () => {
     expect(r.sheetsToSave).toEqual([]);
     expect(r.state.gameOrder['sh1']).toBeUndefined();
     expect(JSON.stringify(state)).toBe(frozen);
+  });
+
+  test('Spiel nach stillem Zusammenfuehren mit alter ID wird uebernommen', () => {
+    const state = baseState({
+      playerLinks: {
+        g1: { localPlayerId: 'l1', groupName: 'A' },
+        g2: { localPlayerId: 'l1', groupName: 'B' },
+        g3: { localPlayerId: 'l3', groupName: 'C' },
+        g4: { localPlayerId: 'l4', groupName: 'D' },
+      },
+    });
+    const g = mkGame();
+    const r = applyRemote(
+      state,
+      [rec('player', 'g2', 4, { mergedInto: 'g1' }, { deleted: true }), gameRec(g)],
+      view(sheetWith([])),
+    );
+    expect(r.question).toBeNull();
+    expect(r.notices).toEqual([]);
+    expect(ids(r.sheetsToSave[0]!)).toEqual([g.id]);
+  });
+
+  test('unbekannter Spieler-Verweis legt Platzhalter an und uebernimmt das Spiel', () => {
+    const g = mkGame();
+    const state = baseState({
+      playerLinks: { g1: { localPlayerId: 'l1', groupName: 'A' } },
+    });
+    const sheet = sheetWith([]);
+    const r = applyRemote(state, [gameRec(g)], view(sheet));
+    expect(ids(r.sheetsToSave[0]!)).toEqual([g.id]);
+    expect(r.playersToCreate.map((p) => p.playerName).sort()).toEqual([
+      'Unbekannt (g2)',
+      'Unbekannt (g3)',
+      'Unbekannt (g4)',
+    ]);
+    expect(r.notices.filter((n) => n.kind === 'unknownPlayerCreated')).toHaveLength(3);
+    expect(r.state.playerLinks['g2']!.groupName).toBe('Unbekannt (g2)');
+  });
+
+  test('spaeter eintreffender Spieler-Record benennt den Platzhalter um', () => {
+    const g = mkGame();
+    const state = baseState({
+      playerLinks: { g1: { localPlayerId: 'l1', groupName: 'A' } },
+    });
+    const first = applyRemote(state, [gameRec(g)], view(sheetWith([])));
+    const ph = first.playersToCreate.find((p) => p.playerName === 'Unbekannt (g2)')!;
+    const r = applyRemote(
+      first.state,
+      [rec('player', 'g2', 1, { playerName: 'Berta' })],
+      view(null, { players: [...PLAYERS, ...first.playersToCreate] }),
+    );
+    expect(r.question).toBeNull();
+    expect(r.playersToUpdate).toEqual([{ ...ph, playerName: 'Berta' }]);
+    expect(r.state.playerLinks['g2']).toEqual({ localPlayerId: ph.id, groupName: 'Berta' });
+  });
+
+  test('Bogen-Record fuer Bogen einer anderen Gruppe wird mit Notice uebersprungen und nichts geaendert', () => {
+    const foreign = { ...sheetWith([]), groupId: 'andere' };
+    const g = mkGame();
+    const r = applyRemote(
+      baseState(),
+      [
+        rec('sheet', 'sh1', 2, null, { sheetId: 'sh1', deleted: true }),
+        gameRec(g),
+      ],
+      view(foreign),
+    );
+    expect(r.sheetsToDelete).toEqual([]);
+    expect(r.sheetsToSave).toEqual([]);
+    expect(r.state.gameOrder).toEqual({});
+    expect(r.notices.map((n) => n.kind)).toEqual(['recordSkipped', 'recordSkipped']);
+    expect(r.state.lastSeq).toBe(12);
+  });
+
+  test('kaputter Gruppen-Payload blockiert nicht, Notice, lastSeq laeuft weiter', () => {
+    const group: SheetGroup = {
+      id: 'grp',
+      name: 'Alt',
+      type: GroupType.season,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      dirty: false,
+    };
+    const r = applyRemote(
+      baseState(),
+      [rec('group', 'grp', 1, { name: 5 }), rec('player', 'g9', 1, { playerName: 'Neu' })],
+      view(null, { group }),
+    );
+    expect(r.notices.map((n) => n.kind)).toEqual(['recordSkipped']);
+    expect(r.notices[0]!.text).toContain('group grp');
+    expect(r.playersToCreate).toHaveLength(1);
+    expect(r.state.lastSeq).toBe(12);
+  });
+
+  test('Entity-ID __proto__ wird uebersprungen', () => {
+    const r = applyRemote(
+      baseState(),
+      [
+        rec('player', '__proto__', 1, { playerName: 'X' }),
+        rec('sheet', '__proto__', 1, null, { sheetId: '__proto__', deleted: true }),
+      ],
+      view(null),
+    );
+    expect(r.notices.map((n) => n.kind)).toEqual(['recordSkipped', 'recordSkipped']);
+    expect(Object.hasOwn(r.state.playerLinks, '__proto__')).toBe(false);
+    expect(r.playersToCreate).toEqual([]);
+    expect(r.state.lastSeq).toBe(12);
+  });
+
+  test('gleichnamiger, schon verknuepfter lokaler Spieler -> Frage', () => {
+    const r = applyRemote(
+      baseState(),
+      [rec('player', 'g9', 1, { playerName: ' SPIELER 1 ' })],
+      view(null),
+    );
+    expect(r.question).toEqual({
+      kind: 'newGroupPlayer',
+      groupPlayerId: 'g9',
+      groupName: 'SPIELER 1',
+      sameNameLocalId: 'l1',
+    });
+    expect(r.playersToCreate).toEqual([]);
   });
 });

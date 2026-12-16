@@ -19,8 +19,8 @@ export interface LocalView {
   players: readonly Player[];
   /** Lokal eingetragene, noch nicht bestaetigte neue Spiele je Bogen (aus dem Ausgang). */
   pendingGames: ReadonlyMap<string, readonly Game[]>;
-  /** Lokale Gruppe; ohne sie wird eine Gruppen-Aenderung nicht uebernommen. */
-  group?: SheetGroup | null;
+  /** Lokale Gruppe; `null` = nicht vorhanden, dann wird eine Gruppen-Aenderung nicht uebernommen. */
+  group: SheetGroup | null;
 }
 
 export type PlayerQuestion =
@@ -38,7 +38,10 @@ export type PlayerQuestion =
       localB: string;
     };
 
-export type Notice = { kind: 'groupRenamed' | 'playerRenamedInGroup'; text: string };
+export type Notice = {
+  kind: 'groupRenamed' | 'playerRenamedInGroup' | 'unknownPlayerCreated' | 'recordSkipped';
+  text: string;
+};
 
 export interface RemoteResult {
   state: SharedGroupState;
@@ -46,9 +49,14 @@ export interface RemoteResult {
   sheetsToDelete: string[];
   group: SheetGroup | null;
   playersToCreate: Player[];
+  /** Platzhalter-Spieler, die nachtraeglich den Gruppennamen bekommen (Ausnahme zu Entscheidung 1a). */
+  playersToUpdate: Player[];
   notices: Notice[];
   question: PlayerQuestion | null;
 }
+
+/** Schluessel, die als Dictionary-Schluessel nie akzeptiert werden. */
+const FORBIDDEN_IDS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 function nameKey(name: string): string {
   return name.trim().toLocaleLowerCase();
@@ -60,10 +68,15 @@ function payloadString(payload: unknown, key: string): string | null {
   return typeof v === 'string' ? v : null;
 }
 
+function placeholderName(groupPlayerId: string): string {
+  return `Unbekannt (${groupPlayerId.slice(0, 6)})`;
+}
+
 /**
  * Wendet Server-Aenderungen in `seq`-Reihenfolge an (rein, ohne Mutation der Eingaben).
  * Echo: Version <= bekannte Version. Eine offene Spielerfrage haelt den Rest in `pausedRecords`
- * an; `lastSeq` reicht dann nur bis vor den fragenden Eintrag.
+ * an; `lastSeq` reicht dann nur bis vor den fragenden Eintrag. Ein fehlerhafter Eintrag
+ * wird mit Notice uebersprungen und blockiert den Abgleich nie.
  */
 export function applyRemote(
   state: SharedGroupState,
@@ -73,15 +86,20 @@ export function applyRemote(
   const versions: Record<EntityKey, number> = { ...state.versions };
   const links: Record<string, PlayerLink> = { ...state.playerLinks };
   const gameOrder: Record<string, string[]> = {};
-  for (const [k, v] of Object.entries(state.gameOrder)) gameOrder[k] = [...v];
+  for (const [k, v] of Object.entries(state.gameOrder)) {
+    if (!FORBIDDEN_IDS.has(k)) gameOrder[k] = [...v];
+  }
 
   const sheets = new Map(local.sheets);
   const touched = new Set<string>();
   const sheetsToDelete: string[] = [];
   const playersToCreate: Player[] = [];
+  const playersToUpdate: Player[] = [];
   const notices: Notice[] = [];
   let group: SheetGroup | null = null;
   let question: PlayerQuestion | null = null;
+
+  const has = (o: object, k: string): boolean => Object.hasOwn(o, k);
 
   // Bekannte lokale Spiele je Bogen (fuer den Neuaufbau).
   const gamesBySheet = new Map<string, Map<string, Game>>();
@@ -98,6 +116,8 @@ export function applyRemote(
 
   const toLocal = (): IdMap => new Map(Object.entries(links).map(([g, l]) => [g, l.localPlayerId]));
 
+  const allLocalPlayers = (): Player[] => [...local.players, ...playersToCreate];
+
   // Pausierte und neue Eintraege zusammen, nach seq, ohne Dubletten.
   const bySeq = new Map<number, ChangeRecord>();
   for (const r of state.pausedRecords) bySeq.set(r.seq, r);
@@ -110,32 +130,33 @@ export function applyRemote(
   for (let i = 0; i < ordered.length; i++) {
     const rec = ordered[i]!;
     const key: EntityKey = `${rec.kind}:${rec.entityId}`;
-    const known = versions[key];
-    if (known !== undefined && rec.version <= known) {
+    if (has(versions, key) && rec.version <= versions[key]!) {
       lastSeq = Math.max(lastSeq, rec.seq);
       continue;
     }
 
-    if (rec.kind === 'player') {
-      const q = applyPlayer(rec);
-      if (q !== null) {
-        question = q;
-        paused = ordered.slice(i);
-        lastSeq = Math.max(state.lastSeq, rec.seq - 1);
-        break;
-      }
-    } else if (rec.kind === 'group') {
-      applyGroup(rec);
-    } else if (rec.kind === 'sheet') {
-      if (!applySheet(rec)) {
+    try {
+      if (rec.kind === 'player') {
+        const q = applyPlayer(rec);
+        if (q !== null) {
+          question = q;
+          paused = ordered.slice(i);
+          lastSeq = Math.max(state.lastSeq, rec.seq - 1);
+          break;
+        }
+      } else if (rec.kind === 'group') {
+        applyGroup(rec);
+      } else if (rec.kind === 'sheet') {
+        applySheet(rec);
+      } else if (!applyGame(rec)) {
         lastSeq = Math.max(lastSeq, rec.seq);
         continue;
       }
-    } else if (!applyGame(rec)) {
-      lastSeq = Math.max(lastSeq, rec.seq);
-      continue;
+      versions[key] = rec.version;
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      notices.push({ kind: 'recordSkipped', text: `${rec.kind} ${rec.entityId}: ${why}` });
     }
-    versions[key] = rec.version;
     lastSeq = Math.max(lastSeq, rec.seq);
   }
 
@@ -144,7 +165,7 @@ export function applyRemote(
     const sheet = sheets.get(sheetId);
     if (sheet === undefined) continue;
     const known = gamesOf(sheetId);
-    const order = gameOrder[sheetId] ?? [];
+    const order = has(gameOrder, sheetId) ? gameOrder[sheetId]! : [];
     const inOrder = new Set(order);
     const inOrderGames: Game[] = order.flatMap((id) => {
       const g = known.get(id);
@@ -172,49 +193,93 @@ export function applyRemote(
     sheetsToDelete,
     group,
     playersToCreate,
+    playersToUpdate,
     notices,
     question,
   };
 
   // --- Teilschritte (nutzen den obigen Arbeitszustand) ---
 
+  function assertSafeId(id: string): void {
+    if (FORBIDDEN_IDS.has(id)) throw new Error(`verbotene ID ${id}`);
+  }
+
+  /** Lokaler Spieler zu einer ID (auch gerade neu angelegte oder aktualisierte). */
+  function localPlayer(id: string): Player | undefined {
+    const updated = playersToUpdate.find((p) => p.id === id);
+    return updated ?? allLocalPlayers().find((p) => p.id === id);
+  }
+
+  /** Legt fuer eine unbekannte Gruppen-Spieler-ID einen Platzhalter an und verknuepft ihn. */
+  function createPlaceholder(groupPlayerId: string): void {
+    assertSafeId(groupPlayerId);
+    const name = placeholderName(groupPlayerId);
+    const created = createPlayer({ playerName: name });
+    playersToCreate.push(created);
+    links[groupPlayerId] = { localPlayerId: created.id, groupName: name };
+    notices.push({ kind: 'unknownPlayerCreated', text: name });
+  }
+
+  /** Fuehrt `fn` aus; unbekannte Spieler-IDs bekommen vorher Platzhalter (je ID hoechstens einmal). */
+  function withPlaceholders<T>(fn: () => T): T {
+    for (;;) {
+      try {
+        return fn();
+      } catch (e) {
+        if (!(e instanceof UnknownPlayerError) || has(links, e.groupPlayerId)) throw e;
+        createPlaceholder(e.groupPlayerId);
+      }
+    }
+  }
+
   /** Gibt eine Frage zurueck, wenn der Spieler-Eintrag nicht ohne Rueckfrage anwendbar ist. */
   function applyPlayer(rec: ChangeRecord): PlayerQuestion | null {
+    assertSafeId(rec.entityId);
     if (rec.deleted) {
       const keptId = payloadString(rec.payload, 'mergedInto');
-      const dropped = links[rec.entityId];
-      if (keptId === null || dropped === undefined) return null;
-      const kept = links[keptId];
-      if (kept === undefined) {
+      if (keptId === null || !has(links, rec.entityId)) return null;
+      assertSafeId(keptId);
+      const dropped = links[rec.entityId]!;
+      if (!has(links, keptId)) {
         links[keptId] = dropped;
-      } else if (kept.localPlayerId !== dropped.localPlayerId) {
+      } else if (links[keptId]!.localPlayerId !== dropped.localPlayerId) {
         return {
           kind: 'mergedGroupPlayers',
           keptGroupId: keptId,
           droppedGroupId: rec.entityId,
-          localA: kept.localPlayerId,
+          localA: links[keptId]!.localPlayerId,
           localB: dropped.localPlayerId,
         };
       }
-      delete links[rec.entityId];
+      // Die entfernte ID bleibt als Alias auf denselben lokalen Spieler (spaete Spiele mit alter ID).
       return null;
     }
-    const name = payloadString(rec.payload, 'playerName');
-    if (name === null) return null;
-    const link = links[rec.entityId];
-    if (link !== undefined) {
-      if (link.groupName !== name) {
-        notices.push({
-          kind: 'playerRenamedInGroup',
-          text: `${link.groupName} -> ${name}`,
-        });
+    const raw = payloadString(rec.payload, 'playerName');
+    const name = raw === null ? '' : raw.trim();
+    if (name === '') throw new Error('Spielername fehlt');
+    if (has(links, rec.entityId)) {
+      const link = links[rec.entityId]!;
+      const lp = localPlayer(link.localPlayerId);
+      if (lp !== undefined && lp.playerName === placeholderName(rec.entityId)) {
+        // Platzhalter bekommt den Gruppennamen (Ausnahme zu Entscheidung 1a).
+        const renamed: Player = { ...lp, playerName: name };
+        const k = playersToCreate.findIndex((p) => p.id === lp.id);
+        if (k >= 0) playersToCreate[k] = renamed;
+        else {
+          const u = playersToUpdate.findIndex((p) => p.id === lp.id);
+          if (u >= 0) playersToUpdate[u] = renamed;
+          else playersToUpdate.push(renamed);
+        }
+        links[rec.entityId] = { ...link, groupName: name };
+        notices.push({ kind: 'playerRenamedInGroup', text: `${link.groupName} -> ${name}` });
+      } else if (link.groupName !== name) {
+        notices.push({ kind: 'playerRenamedInGroup', text: `${link.groupName} -> ${name}` });
         links[rec.entityId] = { ...link, groupName: name };
       }
       return null;
     }
-    const linked = new Set(Object.values(links).map((l) => l.localPlayerId));
     const key = nameKey(name);
-    const same = local.players.find((p) => !linked.has(p.id) && nameKey(p.playerName) === key);
+    const same = allLocalPlayers().find((p) => nameKey(p.playerName) === key);
     if (same !== undefined) {
       return {
         kind: 'newGroupPlayer',
@@ -230,7 +295,7 @@ export function applyRemote(
   }
 
   function applyGroup(rec: ChangeRecord): void {
-    const base = group ?? local.group ?? null;
+    const base = group ?? local.group;
     if (base === null || rec.deleted) return;
     const next = applyGroupPayload(base, rec.payload);
     if (next.name !== base.name) {
@@ -239,46 +304,47 @@ export function applyRemote(
     group = next;
   }
 
-  /** false = uebersprungen (nicht uebersetzbar). */
-  function applySheet(rec: ChangeRecord): boolean {
+  function applySheet(rec: ChangeRecord): void {
     const id = rec.entityId;
+    assertSafeId(id);
+    const prev = sheets.get(id);
+    if (prev !== undefined && prev.groupId !== state.groupId) {
+      throw new Error('lokaler Bogen gehoert zu einer anderen Gruppe');
+    }
     if (rec.deleted) {
       sheets.delete(id);
       touched.delete(id);
       delete gameOrder[id];
       gamesBySheet.delete(id);
-      if (!sheetsToDelete.includes(id)) sheetsToDelete.push(id);
-      return true;
+      if (prev !== undefined && !sheetsToDelete.includes(id)) sheetsToDelete.push(id);
+      return;
     }
-    try {
-      const sheet = sheetFromPayload(id, state.groupId, rec.payload, toLocal(), []);
-      const prev = sheets.get(id);
-      sheets.set(id, prev === undefined ? sheet : { ...sheet, groupId: prev.groupId ?? sheet.groupId });
-    } catch (e) {
-      if (e instanceof UnknownPlayerError) return false;
-      throw e;
-    }
+    const sheet = withPlaceholders(() =>
+      sheetFromPayload(id, state.groupId, rec.payload, toLocal(), []),
+    );
+    sheets.set(id, sheet);
     const i = sheetsToDelete.indexOf(id);
     if (i >= 0) sheetsToDelete.splice(i, 1);
     touched.add(id);
-    return true;
   }
 
+  /** false = uebersprungen ohne Fehler (Bogen lokal unbekannt, Ruling 10). */
   function applyGame(rec: ChangeRecord): boolean {
     const sheetId = rec.sheetId;
-    if (sheetId === null || !sheets.has(sheetId)) return false;
-    const order = gameOrder[sheetId] ?? (gameOrder[sheetId] = []);
+    if (sheetId === null) return false;
+    assertSafeId(sheetId);
+    assertSafeId(rec.entityId);
+    const sheet = sheets.get(sheetId);
+    if (sheet === undefined) return false;
+    if (sheet.groupId !== state.groupId) {
+      throw new Error('lokaler Bogen gehoert zu einer anderen Gruppe');
+    }
+    const order = has(gameOrder, sheetId) ? gameOrder[sheetId]! : (gameOrder[sheetId] = []);
     if (rec.deleted) {
       gameOrder[sheetId] = order.filter((g) => g !== rec.entityId);
       gamesOf(sheetId).delete(rec.entityId);
     } else {
-      let game: Game;
-      try {
-        game = gameFromPayload(rec.entityId, rec.payload, toLocal());
-      } catch (e) {
-        if (e instanceof UnknownPlayerError) return false;
-        throw e;
-      }
+      const game = withPlaceholders(() => gameFromPayload(rec.entityId, rec.payload, toLocal()));
       gamesOf(sheetId).set(game.id, game);
       if (!order.includes(game.id)) order.push(game.id);
     }
