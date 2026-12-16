@@ -7,6 +7,7 @@ import {
   SUPPORTED_FORMAT_VERSIONS,
   type ExportEnvelope,
   type ExportKind,
+  type SyncGroupBackup,
 } from '@/application/export/exportTypes';
 
 export class ParseError extends Error {
@@ -54,6 +55,8 @@ export function parseExportFile(rawText: string): ParsedExportFile {
   const sheets = readArray(payload['sheets']).map(gameSheetFromJson);
   const groups = readArray(payload['groups']).map(sheetGroupFromJson);
   const settings = readSettings(payload['settings']);
+  // Verbindungen gibt es nur im Backup; in Bogen-/Gruppen-Dateien werden sie ignoriert.
+  const syncGroups = kind === 'backup' ? readSyncGroups(payload['syncGroups']) : undefined;
 
   validatePerKind(kind, {
     sheets: sheets.length,
@@ -75,7 +78,13 @@ export function parseExportFile(rawText: string): ParsedExportFile {
       kind,
       exportedAt,
       exportedFromAppVersion,
-      payload: { players, sheets, groups, settings },
+      payload: {
+        players,
+        sheets,
+        groups,
+        settings,
+        ...(syncGroups !== undefined ? { syncGroups } : {}),
+      },
     },
   };
 }
@@ -114,6 +123,22 @@ function validatePerKind(
 function readArray(v: unknown): readonly Record<string, unknown>[] {
   if (!Array.isArray(v)) return [];
   return v.filter((entry): entry is Record<string, unknown> => isObject(entry));
+}
+
+function readSyncGroups(v: unknown): readonly SyncGroupBackup[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: SyncGroupBackup[] = [];
+  for (const e of readArray(v)) {
+    const links = e['playerLinks'];
+    if (typeof e['groupId'] !== 'string' || typeof e['groupKey'] !== 'string') continue;
+    out.push({
+      groupId: e['groupId'],
+      groupKey: e['groupKey'],
+      adminToken: typeof e['adminToken'] === 'string' ? e['adminToken'] : null,
+      playerLinks: isObject(links) ? (links as SyncGroupBackup['playerLinks']) : {},
+    });
+  }
+  return out;
 }
 
 function readSettings(v: unknown): AppSettings | null {

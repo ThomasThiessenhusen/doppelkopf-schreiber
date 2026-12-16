@@ -5,6 +5,7 @@ import { copyGameSheet } from '@/domain/models/gameSheet';
 import { copySheetGroup, type SheetGroup } from '@/domain/models/sheetGroup';
 import { repositories } from '@/application/stores/repositories';
 import type { ImportPlan } from '@/application/import/importDiff';
+import type { SyncGroupBackup } from '@/application/export/exportTypes';
 
 export interface ImportResult {
   readonly playersAdded: number;
@@ -19,6 +20,11 @@ export interface ImportResult {
   readonly sheetsSkipped: number;
   /** "Ersetzen" fuer Boegen geteilter Gruppen uebersprungen (Server-Stand gilt, Ruling 16 f). */
   readonly sharedSheetsSkipped: number;
+  /**
+   * Ungesendete Ausgangseintraege der importierten Sync-Verbindungen, die verworfen wurden
+   * (vorab: `countSyncOutboxDiscarded`, damit die UI warnen kann).
+   */
+  readonly syncOutboxDiscarded: number;
   readonly settingsReplaced: boolean;
 }
 
@@ -30,6 +36,20 @@ export interface ApplyOptions {
    * in der Hand hat.
    */
   readonly settings?: AppSettings;
+  /**
+   * Sync-Verbindungen aus einem Backup (`envelope.payload.syncGroups`). Ruling 26: ihre Boegen
+   * werden nicht angelegt/ersetzt (Server gilt), der Sync-Stand startet bei 0, der Ausgang entfaellt.
+   */
+  readonly syncGroups?: readonly SyncGroupBackup[];
+}
+
+/** Wie viele Ausgangseintraege verwirft ein Import dieser Verbindungen? (Warnung vor dem Import) */
+export async function countSyncOutboxDiscarded(
+  syncGroups: readonly SyncGroupBackup[],
+): Promise<number> {
+  let n = 0;
+  for (const sg of syncGroups) n += (await repositories.syncState().loadOutbox(sg.groupId)).length;
+  return n;
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -50,6 +70,7 @@ export async function applyImportPlan(
     sheetsCopied: 0,
     sheetsSkipped: 0,
     sharedSheetsSkipped: 0,
+    syncOutboxDiscarded: 0,
     settingsReplaced: false,
   };
 
@@ -121,6 +142,13 @@ export async function applyImportPlan(
     }
   }
 
+  // Ziel-Gruppen der Sync-Verbindungen (Gruppe der Datei, ggf. umgehaengt); ohne Gruppe keine Verbindung.
+  const syncTargets = new Map<string, SyncGroupBackup>();
+  for (const sg of options.syncGroups ?? []) {
+    const target = groupRemap.get(sg.groupId);
+    if (target !== undefined) syncTargets.set(target, sg);
+  }
+
   // 4) Sheets
   const skippedPlayerIds = new Set(
     plan.players.filter((d) => d.suggested.kind === 'skip').map((d) => d.imported.id),
@@ -141,6 +169,11 @@ export async function applyImportPlan(
       }));
     const remappedGroupId =
       d.imported.groupId === null ? null : (groupRemap.get(d.imported.groupId) ?? null);
+    // Ruling 26: Boegen geteilter Gruppen kommen vom Server, nicht aus der Datei.
+    if (remappedGroupId !== null && syncTargets.has(remappedGroupId)) {
+      counters.sharedSheetsSkipped += 1;
+      continue;
+    }
     if (action.kind === 'replaceLocal' && (await inSharedGroup(d.imported.id))) {
       counters.sharedSheetsSkipped += 1;
       continue;
@@ -173,6 +206,29 @@ export async function applyImportPlan(
         break;
       }
     }
+  }
+
+  // 5) Sync-Verbindungen: Stand bei 0, Ausgang verwerfen; der erste Abgleich holt alles vom Server.
+  const sync = repositories.syncState();
+  for (const [groupId, sg] of syncTargets) {
+    for (const e of await sync.loadOutbox(groupId)) {
+      await sync.deleteOutboxEntry(e.id);
+      counters.syncOutboxDiscarded += 1;
+    }
+    await sync.saveGroup({
+      groupId,
+      groupKey: sg.groupKey,
+      adminToken: sg.adminToken,
+      lastSeq: 0,
+      status: 'shared',
+      versions: {},
+      playerLinks: sg.playerLinks,
+      gameOrder: {},
+      pausedRecords: [],
+      uploadComplete: true,
+      pendingKey: null,
+      serverCreated: true,
+    });
   }
 
   return counters;
