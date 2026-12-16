@@ -114,6 +114,12 @@ export function HomeScreen() {
         )}
       </View>
 
+      <View style={{ paddingHorizontal: 12 }}>
+        <Button mode="text" icon="account-multiple-plus-outline" onPress={() => navigation.navigate('JoinGroup')}>
+          {t('sync.joinButton')}
+        </Button>
+      </View>
+
       {loading && sheets.length === 0 ? (
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
           <ActivityIndicator />

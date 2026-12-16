@@ -7,6 +7,8 @@ export type RootStackParamList = {
   GroupRankings: { groupId: string };
   Players: undefined;
   Settings: undefined;
+  JoinGroup: { key?: string } | undefined;
+  JoinReview: { key: string };
   ImportReview: { fileUri: string };
   PaperSheetStart: undefined;
   PaperSheetGrid: undefined;
