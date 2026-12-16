@@ -312,6 +312,7 @@ describe('applyImportPlan — settings', () => {
       defaultStackingMode: BockStackingMode.doppelbock,
       language: 'de' as const,
       disabledSpecialPoints: [],
+      displayName: null,
     };
     const result = await applyImportPlan(plan, { settings: imported });
     expect(result.settingsReplaced).toBe(true);

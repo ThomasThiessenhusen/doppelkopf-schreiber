@@ -26,6 +26,8 @@ export interface AppSettings {
   readonly language: LanguagePreference;
   /** Standardmaessig deaktivierte Sonderpunkt-Sorten (leer = alle an). */
   readonly disabledSpecialPoints: readonly SpecialPointKind[];
+  /** Anzeigename dieses Geraets fuer den Gruppen-Sync (null = nicht gesetzt). */
+  readonly displayName: string | null;
 }
 
 /** Default fuer Erst-Installationen oder beschaedigte Settings-Datei. */
@@ -33,6 +35,7 @@ export const appSettingsFallback: AppSettings = {
   defaultStackingMode: BockStackingMode.sequential,
   language: 'system',
   disabledSpecialPoints: [],
+  displayName: null,
 };
 
 export function appSettingsToJson(settings: AppSettings): Record<string, unknown> {
@@ -40,6 +43,7 @@ export function appSettingsToJson(settings: AppSettings): Record<string, unknown
     defaultStackingMode: bockStackingModeToJson(settings.defaultStackingMode),
     language: settings.language,
     disabledSpecialPoints: specialPointsToJson(settings.disabledSpecialPoints),
+    displayName: settings.displayName,
   };
 }
 
@@ -55,6 +59,7 @@ export function appSettingsFromJson(json: Record<string, unknown>): AppSettings 
     defaultStackingMode,
     language,
     disabledSpecialPoints: specialPointsFromJson(json['disabledSpecialPoints']),
+    displayName: typeof json['displayName'] === 'string' ? json['displayName'] : null,
   };
 }
 

@@ -16,6 +16,7 @@ describe('LocalSettingsRepository', () => {
       defaultStackingMode: BockStackingMode.doppelbock,
       language: 'system',
       disabledSpecialPoints: [],
+      displayName: null,
     };
     await repo.save(original);
     const restored = await repo.load();

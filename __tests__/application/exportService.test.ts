@@ -159,6 +159,7 @@ describe('exportBackup', () => {
       defaultStackingMode: BockStackingMode.doppelbock,
       language: 'de',
       disabledSpecialPoints: [],
+      displayName: null,
     });
 
     const file = await exportBackup();
@@ -170,6 +171,7 @@ describe('exportBackup', () => {
     expect(file.envelope.payload.settings).toEqual({
       defaultStackingMode: BockStackingMode.doppelbock,
       disabledSpecialPoints: [],
+      displayName: null,
       language: 'de',
     });
   });

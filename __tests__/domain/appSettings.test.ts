@@ -16,6 +16,7 @@ describe('AppSettings', () => {
       defaultStackingMode: BockStackingMode.doppelbock,
       language: 'system',
       disabledSpecialPoints: [],
+      displayName: null,
     };
     const restored = appSettingsFromJson(appSettingsToJson(settings));
     expect(restored.defaultStackingMode).toBe(BockStackingMode.doppelbock);
@@ -26,6 +27,7 @@ describe('AppSettings', () => {
       defaultStackingMode: BockStackingMode.off,
       disabledSpecialPoints: [],
       language: 'system',
+      displayName: null,
     };
     const restored = appSettingsFromJson(appSettingsToJson(settings));
     expect(restored.defaultStackingMode).toBe(BockStackingMode.off);
@@ -57,9 +59,16 @@ describe('AppSettings', () => {
       disabledSpecialPoints: [],
       defaultStackingMode: BockStackingMode.sequential,
       language: 'en',
+      displayName: null,
     };
     const restored = appSettingsFromJson(appSettingsToJson(settings));
     expect(restored.language).toBe('en');
+  });
+
+  test('fromJson ohne displayName -> null, Roundtrip erhaelt ihn', () => {
+    expect(appSettingsFromJson({}).displayName).toBeNull();
+    const s: AppSettings = { ...appSettingsFallback, displayName: 'Anna' };
+    expect(appSettingsFromJson(appSettingsToJson(s)).displayName).toBe('Anna');
   });
 
   test('fromJson ohne language-Feld faellt auf system zurueck', () => {

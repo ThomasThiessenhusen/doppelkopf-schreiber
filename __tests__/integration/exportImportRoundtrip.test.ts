@@ -73,6 +73,7 @@ test('full backup round-trip into empty storage reproduces source byte-for-byte'
     defaultStackingMode: BockStackingMode.doppelbock,
     language: 'de',
     disabledSpecialPoints: [],
+    displayName: null,
   });
 
   const file = await exportBackup();
@@ -114,6 +115,7 @@ test('full backup round-trip into empty storage reproduces source byte-for-byte'
   expect(await repositories.settings().load()).toEqual({
     defaultStackingMode: BockStackingMode.doppelbock,
     disabledSpecialPoints: [],
+    displayName: null,
     language: 'de',
   });
 });
