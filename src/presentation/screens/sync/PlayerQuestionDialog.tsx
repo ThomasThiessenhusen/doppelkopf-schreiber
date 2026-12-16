@@ -44,6 +44,8 @@ export function PlayerQuestionDialog({ groupId }: Props) {
   const [duplicate, setDuplicate] = useState<DuplicateChoice | null>(null);
   /** Zurueckgestellte Duplikat-Fragen (bis zum naechsten Laden des Bildschirms). */
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
+  /** Erzwingt ein Neuladen nach eigener Aktion (offline aendert sich lastSyncAt nicht). */
+  const [reloadTick, setReloadTick] = useState(0);
 
   const question = useMemo(() => {
     const ids = groupId === null ? Object.keys(byGroup) : [groupId];
@@ -78,7 +80,7 @@ export function PlayerQuestionDialog({ groupId }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [focused, syncTick, groupId, skipped]);
+  }, [focused, syncTick, groupId, skipped, reloadTick]);
 
   if (!focused) return null;
   if (question !== null) {
@@ -99,6 +101,10 @@ export function PlayerQuestionDialog({ groupId }: Props) {
         duplicate={duplicate}
         groupName={groupNames.get(duplicate.groupId) ?? ''}
         onSkip={() => setSkipped((prev) => new Set([...prev, duplicate.key]))}
+        onDone={() => {
+          setDuplicate(null);
+          setReloadTick((n) => n + 1);
+        }}
       />
     );
   }
@@ -242,10 +248,13 @@ function DuplicateDialog({
   duplicate,
   groupName,
   onSkip,
+  onDone,
 }: {
   duplicate: DuplicateChoice;
   groupName: string;
   onSkip: () => void;
+  /** Nach erfolgreichem Zusammenfuehren/Umbenennen: schliessen und neu laden. */
+  onDone: () => void;
 }) {
   const { t } = useTranslation();
   const theme = useTheme();
@@ -259,6 +268,7 @@ function DuplicateDialog({
     setError(null);
     try {
       await fn();
+      onDone();
     } catch (e) {
       setError(linkErrorText(e, t));
     } finally {
