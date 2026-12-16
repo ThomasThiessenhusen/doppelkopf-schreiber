@@ -24,6 +24,11 @@ import type { GameSheet } from '@/domain/models/gameSheet';
 import { useSheetGroupListStore } from '@/application/stores/sheetGroupListStore';
 import { useSheetListStore } from '@/application/stores/sheetListStore';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
+import { subscribeSheetsChanged } from '@/application/sync/syncStore';
+import { useGroupSync } from '@/presentation/hooks/useGroupSync';
+import { DecisionDialogs } from '@/presentation/screens/sync/DecisionDialogs';
+import { PlayerQuestionDialog } from '@/presentation/screens/sync/PlayerQuestionDialog';
+import { SyncNoticeSnackbar } from '@/presentation/screens/sync/SyncNoticeSnackbar';
 
 type TFunc = (k: string, p?: Record<string, unknown>) => string;
 
@@ -53,6 +58,18 @@ export function HomeScreen() {
     void refresh();
     void refreshGroups();
   }, [refresh, refreshGroups]);
+
+  // Abgleich im Vordergrund fuer alle geteilten Gruppen (60-s-Takt, Ruling 31 a); empfangene
+  // Boegen und Gruppennamen erscheinen in der Liste.
+  useGroupSync(null, 'foreground');
+  useEffect(
+    () =>
+      subscribeSheetsChanged(() => {
+        void refresh();
+        void refreshGroups();
+      }),
+    [refresh, refreshGroups],
+  );
 
   const [filterGroupId, setFilterGroupId] = useState<string | null>(null);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
@@ -270,6 +287,15 @@ export function HomeScreen() {
           </Dialog.Actions>
         </Dialog>
       </Portal>
+
+      <DecisionDialogs
+        groupId={null}
+        sheetId={null}
+        wake={0}
+        onEditGame={(sheetId, gameId) => navigation.navigate('AddGame', { sheetId, gameId })}
+      />
+      <PlayerQuestionDialog groupId={null} />
+      <SyncNoticeSnackbar groupId={null} />
     </View>
   );
 }

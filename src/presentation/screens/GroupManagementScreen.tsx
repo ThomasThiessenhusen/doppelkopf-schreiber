@@ -19,7 +19,7 @@ import { exportGroup } from '@/application/export/exportService';
 import { repositories } from '@/application/stores/repositories';
 import { deleteForAll, isAdmin, NotAdminError, rotateKey } from '@/application/sync/groupAdmin';
 import { useSyncStore } from '@/application/sync/syncStore';
-import { createSyncApi, SyncOfflineError } from '@/data/sync/syncApi';
+import { createSyncApi, SyncHttpError, SyncOfflineError } from '@/data/sync/syncApi';
 import type { SharedGroupState } from '@/data/sync/syncState';
 import { saveExportToFile, shareExport } from '@/data/export/fileShare';
 import { GroupType, groupTypeLabelKey } from '@/domain/models/groupType';
@@ -122,6 +122,12 @@ export function GroupManagementScreen() {
       setConfirm(null);
       await reloadSync();
     } catch (e) {
+      // Ruling 31 (h): Gruppe auf dem Server schon weg -> lokal abkoppeln anbieten.
+      if (kind === 'deleteAll' && e instanceof SyncHttpError && (e.status === 404 || e.status === 410)) {
+        setConfirm({ kind: 'unshare', group });
+        setConfirmError(t('sync.deleteAllGone'));
+        return;
+      }
       if (e instanceof SyncOfflineError) setConfirmError(t('sync.shareOffline'));
       else if (e instanceof NotAdminError) setConfirmError(t('sync.actionFailed', { error: e.message }));
       else setConfirmError(t('sync.actionFailed', { error: e instanceof Error ? e.message : String(e) }));

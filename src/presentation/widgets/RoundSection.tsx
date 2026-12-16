@@ -5,6 +5,7 @@ import {
   Card,
   Dialog,
   Divider,
+  Icon,
   Portal,
   Text,
   TouchableRipple,
@@ -30,6 +31,8 @@ export interface RoundSectionProps {
   pointsByGame: ReadonlyMap<string, ReadonlyMap<string, number>>;
   onEditGame: (game: Game) => void;
   onDeleteGame: (game: Game) => void;
+  /** Abgleich: noch nicht gesendete Spiele ('pending') bzw. Spiele mit offener Entscheidung. */
+  marks?: ReadonlyMap<string, 'pending' | 'decision'>;
 }
 
 function formatPoints(points: number): string {
@@ -45,6 +48,7 @@ export function RoundSection({
   pointsByGame,
   onEditGame,
   onDeleteGame,
+  marks,
 }: RoundSectionProps) {
   const { t } = useTranslation();
   const theme = useTheme();
@@ -60,6 +64,23 @@ export function RoundSection({
       .filter((p): p is Player => p !== undefined)
       .map(playerDisplayName)
       .join(' & ');
+  }
+
+  /** Spielnummer, ggf. mit Markierung fuer offene Abgleich-Eintraege. */
+  function numberCell(game: Game, n: number) {
+    const mark = marks?.get(game.id);
+    return (
+      <View style={{ minWidth: 40, flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+        <Text variant="bodyLarge">{n}.</Text>
+        {mark !== undefined && (
+          <Icon
+            source={mark === 'decision' ? 'alert-circle' : 'cloud-upload-outline'}
+            size={16}
+            color={mark === 'decision' ? theme.colors.error : theme.colors.onSurfaceVariant}
+          />
+        )}
+      </View>
+    );
   }
 
   function flagsLabel(codes: readonly string[]): string {
@@ -91,9 +112,7 @@ export function RoundSection({
               onLongPress={() => setDeleteTarget(game)}
             >
               <View style={{ flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 10 }}>
-                <View style={{ minWidth: 40 }}>
-                  <Text variant="bodyLarge">{firstGameNumber + i}.</Text>
-                </View>
+                {numberCell(game, firstGameNumber + i)}
                 <View style={{ flex: 1 }}>
                   <Text
                     variant="bodySmall"
@@ -135,9 +154,7 @@ export function RoundSection({
             onLongPress={() => setDeleteTarget(game)}
           >
             <View style={{ flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 10 }}>
-              <View style={{ minWidth: 40 }}>
-                <Text variant="bodyLarge">{firstGameNumber + i}.</Text>
-              </View>
+              {numberCell(game, firstGameNumber + i)}
               <View style={{ flex: 1 }}>
                 <Text variant="bodyMedium">
                   <Text
