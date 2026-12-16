@@ -39,7 +39,12 @@ export type PlayerQuestion =
     };
 
 export type Notice = {
-  kind: 'groupRenamed' | 'playerRenamedInGroup' | 'unknownPlayerCreated' | 'recordSkipped';
+  kind:
+    | 'groupRenamed'
+    | 'playerRenamedInGroup'
+    | 'unknownPlayerCreated'
+    | 'placeholderNameTaken'
+    | 'recordSkipped';
   text: string;
 };
 
@@ -148,9 +153,8 @@ export function applyRemote(
         applyGroup(rec);
       } else if (rec.kind === 'sheet') {
         applySheet(rec);
-      } else if (!applyGame(rec)) {
-        lastSeq = Math.max(lastSeq, rec.seq);
-        continue;
+      } else {
+        applyGame(rec);
       }
       versions[key] = rec.version;
     } catch (e) {
@@ -260,7 +264,14 @@ export function applyRemote(
     if (has(links, rec.entityId)) {
       const link = links[rec.entityId]!;
       const lp = localPlayer(link.localPlayerId);
-      if (lp !== undefined && lp.playerName === placeholderName(rec.entityId)) {
+      const taken = allLocalPlayers().some(
+        (p) => p.id !== link.localPlayerId && nameKey(p.playerName) === nameKey(name),
+      );
+      if (lp !== undefined && lp.playerName === placeholderName(rec.entityId) && taken) {
+        // Name lokal schon vergeben: Platzhalter bleibt, nur der Gruppenname wird vermerkt.
+        links[rec.entityId] = { ...link, groupName: name };
+        notices.push({ kind: 'placeholderNameTaken', text: name });
+      } else if (lp !== undefined && lp.playerName === placeholderName(rec.entityId)) {
         // Platzhalter bekommt den Gruppennamen (Ausnahme zu Entscheidung 1a).
         const renamed: Player = { ...lp, playerName: name };
         const k = playersToCreate.findIndex((p) => p.id === lp.id);
@@ -328,14 +339,14 @@ export function applyRemote(
     touched.add(id);
   }
 
-  /** false = uebersprungen ohne Fehler (Bogen lokal unbekannt, Ruling 10). */
-  function applyGame(rec: ChangeRecord): boolean {
+  /** Wirft bei nicht anwendbarem Eintrag (Bogen lokal unbekannt, Ruling 10): wird als Notice gemeldet. */
+  function applyGame(rec: ChangeRecord): void {
     const sheetId = rec.sheetId;
-    if (sheetId === null) return false;
+    if (sheetId === null) throw new Error('Bogen-ID fehlt');
     assertSafeId(sheetId);
     assertSafeId(rec.entityId);
     const sheet = sheets.get(sheetId);
-    if (sheet === undefined) return false;
+    if (sheet === undefined) throw new Error('Bogen lokal unbekannt');
     if (sheet.groupId !== state.groupId) {
       throw new Error('lokaler Bogen gehoert zu einer anderen Gruppe');
     }
@@ -349,6 +360,5 @@ export function applyRemote(
       if (!order.includes(game.id)) order.push(game.id);
     }
     touched.add(sheetId);
-    return true;
   }
 }

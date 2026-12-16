@@ -417,6 +417,37 @@ describe('applyRemote', () => {
     expect(r.state.lastSeq).toBe(12);
   });
 
+  test('Platzhalter wird nicht umbenannt, wenn der Name lokal schon vergeben ist (Notice)', () => {
+    const g = mkGame();
+    const state = baseState({
+      playerLinks: { g1: { localPlayerId: 'l1', groupName: 'A' } },
+    });
+    const first = applyRemote(state, [gameRec(g)], view(sheetWith([])));
+    const ph = first.playersToCreate.find((p) => p.playerName === 'Unbekannt (g2)')!;
+    const berta = player('lb', 'Berta');
+    const r = applyRemote(
+      first.state,
+      [rec('player', 'g2', 1, { playerName: ' berta ' })],
+      view(null, { players: [...PLAYERS, berta, ...first.playersToCreate] }),
+    );
+    expect(r.question).toBeNull();
+    expect(r.playersToUpdate).toEqual([]);
+    expect(r.playersToCreate).toEqual([]);
+    expect(r.state.playerLinks['g2']).toEqual({ localPlayerId: ph.id, groupName: 'berta' });
+    const n = r.notices.find((x) => x.kind === 'placeholderNameTaken');
+    expect(n?.text).toContain('berta');
+  });
+
+  test('Spiel-Record fuer unbekannten Bogen erzeugt recordSkipped-Notice', () => {
+    const g = mkGame();
+    const r = applyRemote(baseState(), [gameRec(g)], view(null));
+    expect(r.notices.map((n) => n.kind)).toEqual(['recordSkipped']);
+    expect(r.notices[0]!.text).toContain(g.id);
+    expect(r.state.lastSeq).toBe(11);
+    const r2 = applyRemote(baseState(), [gameRec(g, 1, { sheetId: null })], view(null));
+    expect(r2.notices.map((n) => n.kind)).toEqual(['recordSkipped']);
+  });
+
   test('gleichnamiger, schon verknuepfter lokaler Spieler -> Frage', () => {
     const r = applyRemote(
       baseState(),
