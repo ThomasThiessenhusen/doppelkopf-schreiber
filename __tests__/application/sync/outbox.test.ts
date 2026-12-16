@@ -342,6 +342,17 @@ describe('Serialisierung', () => {
     expect(nextBatch(entries).map((e) => e.seqNo)).toEqual([1, 3]);
   });
 
+  test('Eintrag einer anderen Entitaet in der Kette behaelt seine baseVersion', () => {
+    const a = entry(1, { entityId: 'ga' });
+    const tomb = {
+      ...entry(2, { kind: 'player', entityId: 'pg', sheetId: null, expectedGameNumber: null, baseVersion: 4, deleted: true }),
+      chainedTo: a.id,
+    };
+    const out = applyPushResults(state(), [a], push(res(a.id, { version: 7 })), [tomb]);
+    expect(out.update[0]).toMatchObject({ id: tomb.id, chainedTo: null });
+    expect(out.update[0]!.change.baseVersion).toBe(4);
+  });
+
   test('Korrektur eines noch nicht bestaetigten Spiels wartet und bekommt nach applied baseVersion 1', () => {
     const g = game();
     const [add] = opsToEntries(state(), [{ kind: 'gameAdd', sheetId: 's1', game: g }], CTX);

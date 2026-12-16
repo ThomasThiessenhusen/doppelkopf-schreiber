@@ -1,6 +1,7 @@
 import { repositories } from '@/application/stores/repositories';
 import { diffSheet } from '@/application/sync/captureChanges';
 import { withGroupLock } from '@/application/sync/groupLock';
+import { emitSheetsChanged } from '@/application/sync/sheetEvents';
 import { opsToEntries } from '@/application/sync/outbox';
 import { useSyncStore } from '@/application/sync/syncStore';
 import {
@@ -15,6 +16,14 @@ import type { OutboxEntry, PlayerLink, SharedGroupState } from '@/data/sync/sync
 import type { Game } from '@/domain/models/game';
 import { referencedPlayerIds, type GameSheet } from '@/domain/models/gameSheet';
 import { createPlayer } from '@/domain/models/player';
+
+/** Der lokale Spieler ist in der Gruppe schon mit einem anderen Gruppen-Spieler verknuepft. */
+export class LocalPlayerLinkedError extends Error {
+  constructor() {
+    super('Der lokale Spieler ist in dieser Gruppe schon verknuepft');
+    this.name = 'LocalPlayerLinkedError';
+  }
+}
 
 /** Zusammenfuehren (oder Verknuepfen) ginge nur, wenn ein Bogen beide lokale Spieler enthaelt. */
 export class MergeConflictError extends Error {
@@ -181,13 +190,11 @@ export async function addPlayerToSharedGroup(
   localPlayerId: string,
   groupName: string,
 ): Promise<string> {
+  const trimmed = groupName.trim();
+  if (trimmed === '') throw new Error('Spielername darf nicht leer sein');
   const player = (await repositories.player().loadAll()).find((p) => p.id === localPlayerId);
   if (player === undefined) throw new Error(`Unbekannter lokaler Spieler ${localPlayerId}`);
-  return ensureGroupPlayer(
-    groupId,
-    { ...player, playerName: groupName.trim() },
-    repositories.captureDeps(),
-  );
+  return ensureGroupPlayer(groupId, { ...player, playerName: trimmed }, repositories.captureDeps());
 }
 
 /** Ersetzt die lokale Spieler-ID `from` durch `to` in Kopf, Spielen und Vertretungen. */
@@ -292,7 +299,7 @@ async function relink(
     const link = activeLink(state, groupPlayerId);
     if (link.localPlayerId === newLocalId) return;
     if (checkTaken && toGroupMap(state).has(newLocalId)) {
-      throw new Error('Der lokale Spieler ist in dieser Gruppe schon verknuepft');
+      throw new LocalPlayerLinkedError();
     }
     const plan = await planRewrite(groupId, link.localPlayerId, newLocalId);
     const links: Record<string, PlayerLink> = {};
@@ -301,6 +308,7 @@ async function relink(
       links[id] = mine ? { ...l, localPlayerId: newLocalId } : l;
     }
     await commit(state, { ...state, playerLinks: links }, [], plan);
+    emitSheetsChanged(plan.map((p) => p.after.id));
   });
 }
 
@@ -389,8 +397,19 @@ export async function mergeInGroup(
       dropGroupPlayerId,
       { mergedInto: keepGroupPlayerId },
     );
-    entries.push({ ...tomb, change: { ...tomb.change, deleted: true } });
+    // Der Tombstone wartet auf das letzte Update dieses Aufrufs (kein Vorlauf vor den Updates).
+    const last = entries[entries.length - 1];
+    entries.push({
+      ...tomb,
+      chainedTo: last?.id ?? tomb.chainedTo,
+      change: {
+        ...tomb.change,
+        deleted: true,
+        baseVersion: state.versions[`player:${dropGroupPlayerId}`] ?? 0,
+      },
+    });
     await commit(state, next, entries, plan);
+    emitSheetsChanged(plan.map((p) => p.after.id));
   });
   triggerSync(groupId);
 }

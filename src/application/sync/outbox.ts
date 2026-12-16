@@ -197,7 +197,13 @@ export function applyPushResults(
         versions[key] = Math.max(versions[key] ?? 0, r.version);
         for (const q of queued) {
           if (q.chainedTo === e.id) {
-            update.push({ ...q, chainedTo: null, change: { ...q.change, baseVersion: r.version } });
+            // Nur dieselbe Entitaet erbt die Version; andere (z. B. Tombstone nach Updates) warten nur.
+            const same = q.change.kind === c.kind && q.change.entityId === c.entityId;
+            update.push({
+              ...q,
+              chainedTo: null,
+              change: same ? { ...q.change, baseVersion: r.version } : q.change,
+            });
           }
         }
       }

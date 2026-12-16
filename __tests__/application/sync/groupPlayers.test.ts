@@ -5,11 +5,14 @@ import {
   groupsOfPlayer,
   isGroupNameFree,
   linkPlayer,
+  LocalPlayerLinkedError,
   mergeInGroup,
   MergeConflictError,
   renameInGroup,
   unlinkPlayer,
 } from '@/application/sync/groupPlayers';
+import { subscribeSheetsChanged } from '@/application/sync/sheetEvents';
+import { nextBatch } from '@/application/sync/outbox';
 import { setSyncApiForTest, useSyncStore } from '@/application/sync/syncStore';
 import { NameTakenError } from '@/application/sync/syncingRepositories';
 import { allGames, referencedPlayerIds } from '@/domain/models/gameSheet';
@@ -139,6 +142,14 @@ describe('addPlayerToSharedGroup', () => {
       NameTakenError,
     );
   });
+
+  test('leerer Gruppenname wird abgelehnt', async () => {
+    await repositories
+      .player()
+      .save({ id: 'l5', playerName: 'Fuenf', firstName: null, lastName: null });
+    await expect(addPlayerToSharedGroup('grp', 'l5', '   ')).rejects.toThrow('leer');
+    expect(await outbox()).toHaveLength(0);
+  });
 });
 
 describe('unlink und link', () => {
@@ -178,7 +189,20 @@ describe('unlink und link', () => {
   });
 
   test('linkPlayer auf bereits verknuepften lokalen Spieler wird abgelehnt', async () => {
-    await expect(linkPlayer('grp', 'g1', 'l2')).rejects.toThrow();
+    await expect(linkPlayer('grp', 'g1', 'l2')).rejects.toBeInstanceOf(LocalPlayerLinkedError);
+  });
+
+  test('link und unlink melden die umgeschriebenen Boegen', async () => {
+    await repositories
+      .player()
+      .save({ id: 'l5', playerName: 'Fuenf', firstName: null, lastName: null });
+    await repositories.rawGameSheet().save(sheetWith([mkGame()]));
+    const seen: string[][] = [];
+    const off = subscribeSheetsChanged((ids) => seen.push(ids));
+    await linkPlayer('grp', 'g1', 'l5');
+    await unlinkPlayer('grp', 'g1');
+    off();
+    expect(seen).toEqual([['sh1'], ['sh1']]);
   });
 });
 
@@ -202,7 +226,11 @@ describe('mergeInGroup', () => {
       playerLinks: { ...b.playerLinks, g5: { localPlayerId: 'l5', groupName: 'Fuenf' } },
     });
     const gameId = game.id;
+    const seen: string[][] = [];
+    const off = subscribeSheetsChanged((ids) => seen.push(ids));
     await mergeInGroup('grp', 'g1', 'g2');
+    off();
+    expect(seen).toEqual([['sh1']]);
 
     const state = await repositories.syncState().loadGroup('grp');
     expect(state!.playerLinks['g2']).toMatchObject({ localPlayerId: 'l1', aliasOf: 'g1' });
@@ -216,6 +244,11 @@ describe('mergeInGroup', () => {
     const tomb = out[out.length - 1]!.change;
     expect(tomb.payload).toEqual({ mergedInto: 'g1' });
     expect(tomb.baseVersion).toBe(4);
+    const lastUpdate = out[out.length - 2]!;
+    expect(out[out.length - 1]!.chainedTo).toBe(lastUpdate.id);
+    expect(nextBatch(out).map((e) => e.change.entityId)).not.toContain('g2');
+    expect(out.find((e) => e.change.kind === 'sheet')!.change.baseVersion).toBe(2);
+    expect(out.find((e) => e.change.kind === 'game')!.change.baseVersion).toBe(0);
     const payload = out.find((e) => e.change.kind === 'game')!.change.payload as {
       rePlayerIds: string[];
     };
