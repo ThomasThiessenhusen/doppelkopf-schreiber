@@ -6,6 +6,9 @@ import { copySheetGroup, type SheetGroup } from '@/domain/models/sheetGroup';
 import { repositories } from '@/application/stores/repositories';
 import type { ImportPlan } from '@/application/import/importDiff';
 import type { SyncGroupBackup } from '@/application/export/exportTypes';
+import { withGroupLock } from '@/application/sync/groupLock';
+import { discardOutbox } from '@/application/sync/syncStore';
+import type { PlayerLink } from '@/data/sync/syncState';
 
 export interface ImportResult {
   readonly playersAdded: number;
@@ -25,6 +28,8 @@ export interface ImportResult {
    * (vorab: `countSyncOutboxDiscarded`, damit die UI warnen kann).
    */
   readonly syncOutboxDiscarded: number;
+  /** Verbindungen, die nicht uebernommen wurden (Gruppe als Kopie/zusammengefuehrt, schon geteilt unfertig). */
+  readonly syncGroupsSkipped: number;
   readonly settingsReplaced: boolean;
 }
 
@@ -43,13 +48,28 @@ export interface ApplyOptions {
   readonly syncGroups?: readonly SyncGroupBackup[];
 }
 
-/** Wie viele Ausgangseintraege verwirft ein Import dieser Verbindungen? (Warnung vor dem Import) */
+/**
+ * Wie viele Ausgangseintraege verwirft ein Import dieser Verbindungen? (Warnung vor dem Import.)
+ * Zaehlt nur Verbindungen, deren Gruppe mit gleicher ID importiert wird (Ruling 28 c): Gruppen der
+ * Datei, die lokal schon so existieren oder neu angelegt/ersetzt werden; `plan` begrenzt darauf.
+ */
 export async function countSyncOutboxDiscarded(
   syncGroups: readonly SyncGroupBackup[],
+  plan?: ImportPlan,
 ): Promise<number> {
   let n = 0;
-  for (const sg of syncGroups) n += (await repositories.syncState().loadOutbox(sg.groupId)).length;
+  for (const sg of syncGroups) {
+    if (plan !== undefined && !sameIdTarget(plan, sg.groupId)) continue;
+    n += (await repositories.syncState().loadOutbox(sg.groupId)).length;
+  }
   return n;
+}
+
+/** Bleibt die Gruppe `groupId` der Datei unter derselben ID erhalten? */
+function sameIdTarget(plan: ImportPlan, groupId: string): boolean {
+  const d = plan.groups.find((x) => x.imported.id === groupId);
+  if (d === undefined) return false;
+  return ['useLocal', 'addAsNew', 'replaceLocal', 'keepLocal'].includes(d.suggested.kind);
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -71,6 +91,7 @@ export async function applyImportPlan(
     sheetsSkipped: 0,
     sharedSheetsSkipped: 0,
     syncOutboxDiscarded: 0,
+    syncGroupsSkipped: 0,
     settingsReplaced: false,
   };
 
@@ -142,11 +163,14 @@ export async function applyImportPlan(
     }
   }
 
-  // Ziel-Gruppen der Sync-Verbindungen (Gruppe der Datei, ggf. umgehaengt); ohne Gruppe keine Verbindung.
+  // Ruling 28 (c): Verbindung nur, wenn die Gruppe unter derselben ID erhalten bleibt (nicht bei
+  // Kopie/Zusammenfuehren/Ueberspringen); eine unfertig geteilte lokale Gruppe bleibt unberuehrt.
   const syncTargets = new Map<string, SyncGroupBackup>();
   for (const sg of options.syncGroups ?? []) {
-    const target = groupRemap.get(sg.groupId);
-    if (target !== undefined) syncTargets.set(target, sg);
+    const existing = await repositories.syncState().loadGroup(sg.groupId);
+    const unfinished = existing !== null && existing.status === 'shared' && !existing.serverCreated;
+    if (groupRemap.get(sg.groupId) === sg.groupId && !unfinished) syncTargets.set(sg.groupId, sg);
+    else counters.syncGroupsSkipped += 1;
   }
 
   // 4) Sheets
@@ -211,24 +235,33 @@ export async function applyImportPlan(
   // 5) Sync-Verbindungen: Stand bei 0, Ausgang verwerfen; der erste Abgleich holt alles vom Server.
   const sync = repositories.syncState();
   for (const [groupId, sg] of syncTargets) {
-    for (const e of await sync.loadOutbox(groupId)) {
-      await sync.deleteOutboxEntry(e.id);
-      counters.syncOutboxDiscarded += 1;
-    }
-    await sync.saveGroup({
-      groupId,
-      groupKey: sg.groupKey,
-      adminToken: sg.adminToken,
-      lastSeq: 0,
-      status: 'shared',
-      versions: {},
-      playerLinks: sg.playerLinks,
-      gameOrder: {},
-      pausedRecords: [],
-      uploadComplete: true,
-      pendingKey: null,
-      serverCreated: true,
+    await withGroupLock(groupId, async () => {
+      counters.syncOutboxDiscarded += await discardOutbox(groupId);
+      const existing = await sync.loadGroup(groupId);
+      // Ruling 28 (i): eine schon geteilte Zielgruppe behaelt ihren (ggf. neueren) Schluessel.
+      const keep = existing !== null && existing.status === 'shared' ? existing : null;
+      const links: Record<string, PlayerLink> = {};
+      for (const [gid, l] of Object.entries(sg.playerLinks)) {
+        if (skippedPlayerIds.has(l.localPlayerId)) continue;
+        links[gid] = { ...l, localPlayerId: playerRemap.get(l.localPlayerId) ?? l.localPlayerId };
+      }
+      await sync.saveGroup({
+        groupId,
+        groupKey: keep !== null ? keep.groupKey : sg.groupKey,
+        adminToken: keep !== null ? keep.adminToken : sg.adminToken,
+        lastSeq: 0,
+        status: 'shared',
+        versions: {},
+        playerLinks: links,
+        gameOrder: {},
+        pausedRecords: [],
+        uploadComplete: true,
+        pendingKey: keep?.pendingKey ?? null,
+        serverCreated: true,
+      });
     });
+    // Ausserhalb des Locks: startet den ersten Abgleich (syncStore).
+    repositories.captureDeps().onQueued(groupId);
   }
 
   return counters;

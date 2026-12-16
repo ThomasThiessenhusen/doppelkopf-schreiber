@@ -51,6 +51,12 @@ export async function runSync(groupId: string, api: SyncApi): Promise<RunResult>
   let state: SharedGroupState = loaded;
 
   try {
+    // Ruling 28 (a): eine unterbrochene Schluesselerneuerung zuerst abschliessen (Server idempotent).
+    if (state.pendingKey !== null && state.adminToken !== null) {
+      await api.rotate(state.groupKey, state.adminToken, state.pendingKey);
+      state = { ...state, groupKey: state.pendingKey, pendingKey: null };
+      await sync.saveGroup(state);
+    }
     const pushed = await pushOutbox(state, api);
     state = pushed.state;
     if (!state.uploadComplete && (await sync.loadOutbox(groupId)).length === 0) {
@@ -78,6 +84,8 @@ export async function runSync(groupId: string, api: SyncApi): Promise<RunResult>
   } catch (e) {
     if (e instanceof SyncOfflineError) return { kind: 'offline' };
     if (!(e instanceof SyncHttpError)) throw e;
+    // Ruling 28 (a): solange ein neuer Schluessel aussteht, ist 404 kein "nicht mehr geteilt".
+    if (e.status === 404 && state.pendingKey !== null) return { kind: 'offline' };
     if (e.status === 404 || e.status === 410) {
       const fresh = (await sync.loadGroup(groupId)) ?? state;
       await sync.saveGroup({ ...fresh, status: 'unshared' });

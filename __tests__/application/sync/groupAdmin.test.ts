@@ -1,7 +1,8 @@
 import { repositories } from '@/application/stores/repositories';
 import { deleteForAll, isAdmin, NotAdminError, rotateKey } from '@/application/sync/groupAdmin';
 import { inviteLink } from '@/application/sync/shareGroup';
-import { SyncOfflineError } from '@/data/sync/syncApi';
+import { runSync } from '@/application/sync/syncRunner';
+import { SyncHttpError, SyncOfflineError } from '@/data/sync/syncApi';
 import { addEntry, baseState, fakeApi, mkGame, setupRepos } from './_syncFixtures';
 
 beforeEach(async () => {
@@ -69,4 +70,50 @@ test('isAdmin', async () => {
   expect(await isAdmin('grp')).toBe(false);
   await repositories.syncState().saveGroup(baseState({ adminToken: 'adm', status: 'unshared' }));
   expect(await isAdmin('grp')).toBe(false);
+});
+
+const PENDING = 'b'.repeat(32);
+
+test('verlorene rotate-Antwort, Poll mit 404, danach gelingt rotateKey und die Gruppe bleibt geteilt', async () => {
+  await repositories.syncState().saveGroup(baseState({ adminToken: 'adm', groupKey: 'alt' }));
+  const lost = fakeApi();
+  jest.spyOn(lost, 'rotate').mockRejectedValueOnce(new SyncOfflineError('weg'));
+  await expect(rotateKey('grp', lost)).rejects.toBeInstanceOf(SyncOfflineError);
+  const pendingKey = (await repositories.syncState().loadGroup('grp'))!.pendingKey!;
+
+  // Poll: auch die Wiederholung der Erneuerung bekommt 404 -> nie 'unshared'.
+  const poll = fakeApi();
+  jest.spyOn(poll, 'rotate').mockRejectedValue(new SyncHttpError(404, 'not_found', null, null));
+  expect(await runSync('grp', poll)).toEqual({ kind: 'offline' });
+  expect((await repositories.syncState().loadGroup('grp'))!.status).toBe('shared');
+
+  const api = fakeApi();
+  const res = await rotateKey('grp', api);
+  expect(api.rotate).toHaveBeenCalledWith('alt', 'adm', pendingKey);
+  expect(res.inviteLink).toBe(inviteLink(pendingKey));
+  const st = (await repositories.syncState().loadGroup('grp'))!;
+  expect([st.status, st.groupKey, st.pendingKey]).toEqual(['shared', pendingKey, null]);
+});
+
+test('rotateKey stellt eine wegen 404 abgekoppelte Gruppe mit pendingKey wieder her', async () => {
+  await repositories.syncState().saveGroup(
+    baseState({ adminToken: 'adm', groupKey: 'alt', status: 'unshared', pendingKey: PENDING }),
+  );
+  const api = fakeApi();
+  await rotateKey('grp', api);
+  expect(api.rotate).toHaveBeenCalledWith('alt', 'adm', PENDING);
+  const st = (await repositories.syncState().loadGroup('grp'))!;
+  expect([st.status, st.groupKey, st.pendingKey]).toEqual(['shared', PENDING, null]);
+});
+
+test('runSync schliesst eine offene Schluesselerneuerung selbst ab', async () => {
+  await repositories.syncState().saveGroup(
+    baseState({ adminToken: 'adm', groupKey: 'alt', pendingKey: PENDING }),
+  );
+  const api = fakeApi();
+  expect((await runSync('grp', api)).kind).toBe('ok');
+  expect(api.rotate).toHaveBeenCalledWith('alt', 'adm', PENDING);
+  expect(api.pullAll).toHaveBeenCalledWith(PENDING, 0);
+  const st = (await repositories.syncState().loadGroup('grp'))!;
+  expect([st.groupKey, st.pendingKey, st.status]).toEqual([PENDING, null, 'shared']);
 });

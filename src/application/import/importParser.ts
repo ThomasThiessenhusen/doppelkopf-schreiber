@@ -1,6 +1,7 @@
 import { appSettingsFromJson, type AppSettings } from '@/domain/models/appSettings';
 import { gameSheetFromJson } from '@/domain/models/gameSheet';
 import { playerFromJson } from '@/domain/models/player';
+import { FORBIDDEN_IDS } from '@/application/sync/applyRemote';
 import { sheetGroupFromJson } from '@/domain/models/sheetGroup';
 import {
   APP_TAG,
@@ -125,18 +126,39 @@ function readArray(v: unknown): readonly Record<string, unknown>[] {
   return v.filter((entry): entry is Record<string, unknown> => isObject(entry));
 }
 
+const SECRET = /^[0-9a-f]{32}$/;
+
+function safeId(v: unknown): v is string {
+  return typeof v === 'string' && v !== '' && !FORBIDDEN_IDS.has(v);
+}
+
+/** Ungueltige Eintraege (Schluessel/Token nicht 32 Hex klein, verbotene IDs) werden uebersprungen. */
 function readSyncGroups(v: unknown): readonly SyncGroupBackup[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out: SyncGroupBackup[] = [];
   for (const e of readArray(v)) {
+    const key = e['groupKey'];
+    const token = e['adminToken'] ?? null;
+    if (!safeId(e['groupId']) || typeof key !== 'string' || !SECRET.test(key)) continue;
+    if (token !== null && (typeof token !== 'string' || !SECRET.test(token) || token === key)) {
+      continue;
+    }
+    const playerLinks: SyncGroupBackup['playerLinks'] = {};
     const links = e['playerLinks'];
-    if (typeof e['groupId'] !== 'string' || typeof e['groupKey'] !== 'string') continue;
-    out.push({
-      groupId: e['groupId'],
-      groupKey: e['groupKey'],
-      adminToken: typeof e['adminToken'] === 'string' ? e['adminToken'] : null,
-      playerLinks: isObject(links) ? (links as SyncGroupBackup['playerLinks']) : {},
-    });
+    if (isObject(links)) {
+      for (const [gid, l] of Object.entries(links)) {
+        if (!safeId(gid) || !isObject(l)) continue;
+        if (!safeId(l['localPlayerId']) || typeof l['groupName'] !== 'string') continue;
+        const alias = l['aliasOf'];
+        if (alias !== undefined && !safeId(alias)) continue;
+        playerLinks[gid] = {
+          localPlayerId: l['localPlayerId'],
+          groupName: l['groupName'],
+          ...(alias !== undefined ? { aliasOf: alias } : {}),
+        };
+      }
+    }
+    out.push({ groupId: e['groupId'], groupKey: key, adminToken: token, playerLinks });
   }
   return out;
 }

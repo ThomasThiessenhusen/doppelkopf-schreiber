@@ -15,7 +15,9 @@ export class NotAdminError extends Error {
 
 async function adminState(groupId: string): Promise<SharedGroupState & { adminToken: string }> {
   const state = await repositories.syncState().loadGroup(groupId);
-  if (state === null || state.status !== 'shared' || state.adminToken === null) {
+  // Ruling 28 (a): 'unshared' mit offenem pendingKey (404 nach verlorener Antwort) ist erlaubt.
+  const resumable = state !== null && state.status === 'unshared' && state.pendingKey !== null;
+  if (state === null || (state.status !== 'shared' && !resumable) || state.adminToken === null) {
     throw new NotAdminError(groupId);
   }
   return state as SharedGroupState & { adminToken: string };
@@ -45,7 +47,7 @@ export async function rotateKey(groupId: string, api: SyncApi): Promise<{ invite
     }
     const pendingKey = state.pendingKey!;
     await api.rotate(state.groupKey, state.adminToken, pendingKey);
-    await sync.saveGroup({ ...state, groupKey: pendingKey, pendingKey: null });
+    await sync.saveGroup({ ...state, groupKey: pendingKey, pendingKey: null, status: 'shared' });
     return pendingKey;
   });
   return { inviteLink: inviteLink(newKey) };

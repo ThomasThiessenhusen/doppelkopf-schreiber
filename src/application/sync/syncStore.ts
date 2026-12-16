@@ -186,6 +186,22 @@ async function removeLocalGame(sheetId: string, gameId: string): Promise<void> {
   emitSheetsChanged([sheetId]);
 }
 
+/**
+ * Verwirft den ganzen Ausgang einer Gruppe (Backup-Import, Ruling 28 b); ein nie angenommenes Spiel
+ * verschwindet dabei auch lokal. Der Aufrufer haelt den Gruppen-Lock.
+ */
+export async function discardOutbox(groupId: string): Promise<number> {
+  const sync = repositories.syncState();
+  const all = await sync.loadOutbox(groupId);
+  for (const e of all) {
+    if (isUnconfirmedGameAdd(e) && e.change.sheetId !== null) {
+      await removeLocalGame(e.change.sheetId, e.change.entityId);
+    }
+  }
+  for (const e of all) await sync.deleteOutboxEntry(e.id);
+  return all.length;
+}
+
 export const useSyncStore = create<SyncStoreState>((set, get) => {
   const patch = (groupId: string, p: Partial<GroupSyncView>): void => {
     set((s) => ({

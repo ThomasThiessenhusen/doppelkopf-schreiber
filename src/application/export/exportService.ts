@@ -92,7 +92,7 @@ export async function exportBackup(): Promise<ExportFile> {
   ]);
   // Verbindungen geteilter Gruppen (Schluessel, Admin-Token, Verknuepfungen); der Sync-Stand nicht.
   const syncGroups = syncStates
-    .filter((s) => s.status === 'shared')
+    .filter((s) => s.status === 'shared' && s.serverCreated)
     .map((s) => ({
       groupId: s.groupId,
       groupKey: s.groupKey,
