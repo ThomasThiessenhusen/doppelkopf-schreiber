@@ -3,6 +3,7 @@ import {
   gameFromPayload,
   gameToPayload,
   groupToPayload,
+  PayloadTooLargeError,
   playerToPayload,
   rebuildRounds,
   sheetFromPayload,
@@ -119,7 +120,7 @@ describe('payloads', () => {
     expect(() => gameToPayload(game(), new Map())).toThrow(UnknownPlayerError);
   });
 
-  test('Payload eines Spiels mit 4 Spielern ist < 16384 Bytes', () => {
+  test('normales Spiel mit 4 Spielern ist < 16384 Bytes und wirft nicht', () => {
     const g = createGame({
       rePlayerIds: ['l1', 'l2'],
       contraPlayerIds: ['l3', 'l4'],
@@ -127,8 +128,23 @@ describe('payloads', () => {
       flagCodes: ['a', 'b', 'c'],
       note: 'x'.repeat(500),
     });
-    const bytes = new TextEncoder().encode(JSON.stringify(gameToPayload(g, toGroup))).length;
-    expect(bytes).toBeLessThan(16384);
+    const payload = gameToPayload(g, toGroup);
+    expect(new TextEncoder().encode(JSON.stringify(payload)).length).toBeLessThan(16384);
+  });
+
+  test('Spiel mit sehr langer Notiz (17000 Zeichen) -> PayloadTooLargeError', () => {
+    const g = { ...game(), note: 'x'.repeat(17000) };
+    expect(() => gameToPayload(g, toGroup)).toThrow(PayloadTooLargeError);
+  });
+
+  test('Umlaute zaehlen als UTF-8-Bytes (8200 x ae -> PayloadTooLargeError)', () => {
+    const g = { ...game(), note: '\u00e4'.repeat(8200) };
+    expect(() => gameToPayload(g, toGroup)).toThrow(PayloadTooLargeError);
+  });
+
+  test('Bogen mit sehr langem Titel -> PayloadTooLargeError', () => {
+    const s = { ...createGameSheet({ players: players(4) }), title: 'x'.repeat(17000) };
+    expect(() => sheetToPayload(s, toGroup)).toThrow(PayloadTooLargeError);
   });
 
   test('Gruppen- und Spieler-Payload', () => {

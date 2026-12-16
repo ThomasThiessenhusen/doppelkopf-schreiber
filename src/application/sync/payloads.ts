@@ -10,6 +10,26 @@ import { specialPointsToJson } from '@/domain/scoring/specialPoints';
 /** Abbildung von Spieler-IDs (lokal -> Gruppe bzw. Gruppe -> lokal). */
 export type IdMap = ReadonlyMap<string, string>;
 
+/** Server-Limit je Aenderung (UTF-8-Bytes des JSON-Payloads). */
+export const MAX_PAYLOAD_BYTES = 16384;
+
+/** Payload ueberschreitet das Server-Limit (sonst 413 limit_exceeded). */
+export class PayloadTooLargeError extends Error {
+  readonly bytes: number;
+
+  constructor(bytes: number) {
+    super(`Payload zu gross: ${bytes} Bytes (Limit ${MAX_PAYLOAD_BYTES})`);
+    this.name = 'PayloadTooLargeError';
+    this.bytes = bytes;
+  }
+}
+
+/** Wirft PayloadTooLargeError, wenn das JSON des Payloads > 16384 UTF-8-Bytes hat. */
+export function assertPayloadSize(payload: Record<string, unknown>): void {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload)).length;
+  if (bytes > MAX_PAYLOAD_BYTES) throw new PayloadTooLargeError(bytes);
+}
+
 /** Eine Spieler-ID ist nicht in der Abbildung enthalten. */
 export class UnknownPlayerError extends Error {
   readonly groupPlayerId: string;
@@ -63,7 +83,7 @@ export function playerToPayload(groupName: string): { playerName: string } {
 }
 
 export function sheetToPayload(s: GameSheet, toGroup: IdMap): Record<string, unknown> {
-  return {
+  const payload = {
     title: s.title,
     createdAt: s.createdAt.toISOString(),
     playedAt: s.playedAt.toISOString(),
@@ -79,6 +99,8 @@ export function sheetToPayload(s: GameSheet, toGroup: IdMap): Record<string, unk
       }),
     ),
   };
+  assertPayloadSize(payload);
+  return payload;
 }
 
 export function sheetFromPayload(
@@ -130,6 +152,7 @@ export function gameToPayload(g: Game, toGroup: IdMap): Record<string, unknown> 
     for (const [k, v] of Object.entries(g.pointsByPlayerId)) points[translate(toGroup, k)] = v;
     json['pointsByPlayerId'] = points;
   }
+  assertPayloadSize(json);
   return json;
 }
 
@@ -151,7 +174,10 @@ export function gameFromPayload(id: string, p: unknown, toLocal: IdMap): Game {
   return gameFromJson(json);
 }
 
-/** Bildet Runden aus der Serverreihenfolge: Abschnitte zu 5 (5 Spieler) bzw. 4 Spielen. */
+/**
+ * Bildet Runden aus der Serverreihenfolge: feste Bloecke zu 5 (5 Spieler) bzw. 4 Spielen,
+ * unabhaengig von der urspruenglichen Rundenaufteilung (Spec).
+ */
 export function rebuildRounds(gamesInOrder: readonly Game[], playerCount: 4 | 5): Round[] {
   const size = playerCount === 5 ? 5 : 4;
   const rounds: Round[] = [];
