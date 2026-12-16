@@ -48,11 +48,16 @@ export function DecisionDialogs({ groupId, sheetId, wake, onEditGame }: Props) {
   const focused = useIsFocused();
   const byGroup = useSyncStore((s) => s.byGroup);
   const [snoozed, setSnoozed] = useState<ReadonlySet<string>>(new Set());
-  useEffect(() => setSnoozed(new Set()), [wake]);
+  // "Entscheiden" und Rueckkehr auf den Bildschirm holen zurueckgestellte Entscheidungen wieder.
+  useEffect(() => {
+    if (focused) setSnoozed(new Set());
+  }, [wake, focused]);
 
   const entry = useMemo(() => {
     const groups = groupId === null ? Object.values(byGroup) : [byGroup[groupId]];
     for (const view of groups) {
+      // Offene Spielerfrage der Gruppe zuerst (ihr Dialog hat Vorrang).
+      if (view?.question != null) continue;
       for (const e of view?.decisions ?? []) {
         if (e.decision === null || snoozed.has(e.id)) continue;
         if (sheetId !== null && !entryBelongsToSheet(e, sheetId) && e.change.sheetId !== null) {
@@ -126,7 +131,10 @@ function DecisionDialog({
     } catch (e) {
       if (isStaleResolveError(e)) {
         onSnooze();
-        void useSyncStore.getState().syncNow(entry.groupId);
+        void useSyncStore
+          .getState()
+          .syncNow(entry.groupId)
+          .catch((err: unknown) => console.warn('Abgleich fehlgeschlagen', err));
       } else {
         setError(saveErrorText(e, t));
       }

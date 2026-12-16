@@ -115,7 +115,12 @@ export function SheetSyncBar({ info, onShowDecisions, onNewSheet }: Props) {
           <Button
             compact
             mode="text"
-            onPress={() => void useSyncStore.getState().syncNow(state.groupId)}
+            onPress={() =>
+              void useSyncStore
+                .getState()
+                .syncNow(state.groupId)
+                .catch((err: unknown) => console.warn('Abgleich fehlgeschlagen', err))
+            }
           >
             {t('sync.sheetSyncNow')}
           </Button>

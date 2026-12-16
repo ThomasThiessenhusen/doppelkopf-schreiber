@@ -67,6 +67,13 @@ function triggerSync(groupId: string): void {
 
 /** Lokale Gruppen, in deren Boegen der Spieler vorkommt, plus geteilte Gruppen mit Verknuepfung. */
 export async function groupsOfPlayer(localPlayerId: string): Promise<PlayerGroupInfo[]> {
+  return (await groupsOfPlayers([localPlayerId])).get(localPlayerId) ?? [];
+}
+
+/** Wie groupsOfPlayer fuer mehrere Spieler; Boegen, Gruppen und Sync-Zustaende werden nur einmal geladen. */
+export async function groupsOfPlayers(
+  localPlayerIds: readonly string[],
+): Promise<Map<string, PlayerGroupInfo[]>> {
   const [sheets, groups, states] = await Promise.all([
     repositories.rawGameSheet().loadAll(),
     repositories.rawSheetGroup().loadAll(),
@@ -74,6 +81,20 @@ export async function groupsOfPlayer(localPlayerId: string): Promise<PlayerGroup
   ]);
   const names = new Map(groups.map((g) => [g.id, g.name]));
   const shared = new Map(states.filter((s) => s.status !== 'unshared').map((s) => [s.groupId, s]));
+  const refs = sheets
+    .filter((s) => s.groupId !== null)
+    .map((s) => ({ groupId: s.groupId!, ids: new Set(referencedPlayerIds(s)) }));
+  const out = new Map<string, PlayerGroupInfo[]>();
+  for (const id of localPlayerIds) out.set(id, playerGroups(id, refs, names, shared));
+  return out;
+}
+
+function playerGroups(
+  localPlayerId: string,
+  refs: readonly { groupId: string; ids: ReadonlySet<string> }[],
+  names: ReadonlyMap<string, string>,
+  shared: ReadonlyMap<string, SharedGroupState>,
+): PlayerGroupInfo[] {
   const result = new Map<string, PlayerGroupInfo>();
 
   const groupNameOf = (groupId: string): string | null => {
@@ -92,10 +113,8 @@ export async function groupsOfPlayer(localPlayerId: string): Promise<PlayerGroup
     });
   };
 
-  for (const sheet of sheets) {
-    if (sheet.groupId !== null && referencedPlayerIds(sheet).includes(localPlayerId)) {
-      add(sheet.groupId);
-    }
+  for (const r of refs) {
+    if (r.ids.has(localPlayerId)) add(r.groupId);
   }
   for (const [groupId, state] of shared) {
     if (Object.values(state.playerLinks).some((l) => l.localPlayerId === localPlayerId)) {

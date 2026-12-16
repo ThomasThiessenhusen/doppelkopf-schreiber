@@ -4,7 +4,7 @@ import { ActivityIndicator, Button, Dialog, List, Portal, Text, useTheme } from 
 
 import { repositories } from '@/application/stores/repositories';
 import {
-  groupsOfPlayer,
+  groupsOfPlayers,
   linkPlayer,
   LocalPlayerLinkedError,
   MergeConflictError,
@@ -12,10 +12,10 @@ import {
   unlinkPlayer,
   type PlayerGroupInfo,
 } from '@/application/sync/groupPlayers';
-import { useSyncStore } from '@/application/sync/syncStore';
 import { NameTakenError } from '@/application/sync/syncingRepositories';
 import type { SharedGroupState } from '@/data/sync/syncState';
 import { playerDisplayName, type Player } from '@/domain/models/player';
+import { useSyncTick } from '@/presentation/hooks/useSyncTick';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
 import { saveErrorText } from '@/presentation/screens/sync/decisionText';
 
@@ -65,9 +65,12 @@ export function playerGroupsLine(infos: readonly PlayerGroupInfo[], t: TFunc): s
   return t('sync.playersGroups', { list });
 }
 
-/** Gruppen je Spieler und geteilte Gruppen; laedt nach jedem Abgleich neu. */
+/**
+ * Gruppen je Spieler und geteilte Gruppen; alles aus einem Laden, neu nur nach einem erfolgreichen
+ * Abgleich oder geaenderten Boegen.
+ */
 export function usePlayerGroups(players: readonly Player[]) {
-  const byGroup = useSyncStore((s) => s.byGroup);
+  const syncTick = useSyncTick();
   const [groupsByPlayer, setGroupsByPlayer] = useState<Record<string, PlayerGroupInfo[]>>({});
   const [shared, setShared] = useState<readonly SharedGroup[]>([]);
   const [tick, setTick] = useState(0);
@@ -79,7 +82,7 @@ export function usePlayerGroups(players: readonly Player[]) {
       const [states, groups, infos] = await Promise.all([
         repositories.syncState().loadAllGroups(),
         repositories.sheetGroup().loadAll(),
-        Promise.all(players.map(async (p) => [p.id, await groupsOfPlayer(p.id)] as const)),
+        groupsOfPlayers(players.map((p) => p.id)),
       ]);
       if (cancelled) return;
       const names = new Map(groups.map((g) => [g.id, g.name]));
@@ -93,12 +96,13 @@ export function usePlayerGroups(players: readonly Player[]) {
     return () => {
       cancelled = true;
     };
-  }, [players, byGroup, tick]);
+  }, [players, syncTick, tick]);
 
   return { groupsByPlayer, shared, reload };
 }
 
-function linkErrorText(e: unknown, t: TFunc): string {
+/** Fehlertext fuer Verknuepfen, Loesen, Zusammenfuehren und Umbenennen in der Gruppe. */
+export function linkErrorText(e: unknown, t: TFunc): string {
   if (e instanceof LocalPlayerLinkedError) return t('sync.errLocalLinked');
   if (e instanceof MergeConflictError) return t('sync.errMergeConflict');
   if (e instanceof NameTakenError) return t('sync.nameInGroupTaken');

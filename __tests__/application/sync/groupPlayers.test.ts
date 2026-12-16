@@ -3,6 +3,7 @@ import {
   addPlayerToSharedGroup,
   findDuplicateGroupNames,
   groupsOfPlayer,
+  groupsOfPlayers,
   isGroupNameFree,
   linkPlayer,
   LocalPlayerLinkedError,
@@ -65,6 +66,25 @@ describe('groupsOfPlayer', () => {
     expect(res).toEqual([
       { groupId: 'grp', name: 'Stammtisch', shared: true, groupName: 'Spieler 2' },
     ]);
+  });
+
+  test('groupsOfPlayers liefert alle Spieler aus einem einzigen Laden', async () => {
+    await repositories.rawSheetGroup().save({ ...GROUP, id: 'loc', name: 'Lokal' });
+    await repositories.rawGameSheet().save(sheetWith([mkGame()]));
+    await repositories.rawGameSheet().save({ ...sheetWith([], 'sh2'), groupId: 'loc' });
+    const expected = {
+      l1: await groupsOfPlayer('l1'),
+      l2: await groupsOfPlayer('l2'),
+      l9: await groupsOfPlayer('l9'),
+    };
+    const sheets = jest.spyOn(repositories.rawGameSheet(), 'loadAll');
+    const states = jest.spyOn(repositories.syncState(), 'loadAllGroups');
+    const res = await groupsOfPlayers(['l1', 'l2', 'l9']);
+    expect(Object.fromEntries(res)).toEqual(expected);
+    expect(sheets).toHaveBeenCalledTimes(1);
+    expect(states).toHaveBeenCalledTimes(1);
+    sheets.mockRestore();
+    states.mockRestore();
   });
 });
 
