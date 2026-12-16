@@ -73,12 +73,12 @@ function gameCount(sheet: GameSheet): number {
   return [...allGames(sheet)].length;
 }
 
-function nameKey(name: string): string {
+export function nameKey(name: string): string {
   return name.trim().toLocaleLowerCase();
 }
 
 /** Lokale -> Gruppen-Spieler-ID; Alias-Verknuepfungen (Ruling 16 c) werden nie gesendet. */
-function toGroupMap(state: SharedGroupState): Map<string, string> {
+export function toGroupMap(state: SharedGroupState): Map<string, string> {
   const map = new Map<string, string>();
   for (const [groupPlayerId, link] of Object.entries(state.playerLinks)) {
     if (link.aliasOf === undefined) map.set(link.localPlayerId, groupPlayerId);
@@ -86,7 +86,7 @@ function toGroupMap(state: SharedGroupState): Map<string, string> {
   return map;
 }
 
-function nextSeqNo(pending: readonly OutboxEntry[]): number {
+export function nextSeqNo(pending: readonly OutboxEntry[]): number {
   return pending.reduce((m, e) => Math.max(m, e.seqNo), 0) + 1;
 }
 
@@ -108,7 +108,7 @@ function withGroupLocks<T>(groupIds: readonly string[], fn: () => Promise<T>): P
 }
 
 /** Eintrag fuer group/player; verkettet mit einem noch offenen Eintrag derselben Entitaet. */
-function entityEntry(
+export function entityEntry(
   state: SharedGroupState,
   pending: readonly OutboxEntry[],
   seqNo: number,
