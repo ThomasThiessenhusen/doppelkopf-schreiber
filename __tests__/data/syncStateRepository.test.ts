@@ -52,6 +52,7 @@ function group(): SharedGroupState {
     ],
     uploadComplete: true,
     pendingKey: 'c'.repeat(32),
+    serverCreated: false,
   };
 }
 
@@ -61,6 +62,11 @@ describe('syncState', () => {
     expect(sharedGroupStateFromJson(sharedGroupStateToJson(s))).toEqual(s);
     const s2: SharedGroupState = { ...s, adminToken: null, pendingKey: null, status: 'unshared' };
     expect(sharedGroupStateFromJson(sharedGroupStateToJson(s2))).toEqual(s2);
+  });
+
+  test('serverCreated fehlt im JSON -> true (vor Task 9 geteilte Gruppen)', () => {
+    const { serverCreated: _s, ...json } = sharedGroupStateToJson(group());
+    expect(sharedGroupStateFromJson(json).serverCreated).toBe(true);
   });
 });
 

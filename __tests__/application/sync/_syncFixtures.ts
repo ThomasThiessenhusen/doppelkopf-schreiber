@@ -9,6 +9,8 @@ import type {
   ChangeInput,
   ChangeRecord,
   ChangeResult,
+  CreateGroupRequest,
+  CreateGroupResponse,
   PushResponse,
 } from '@/data/sync/syncApiTypes';
 import type { OutboxEntry, SharedGroupState } from '@/data/sync/syncState';
@@ -57,6 +59,7 @@ export function baseState(over: Partial<SharedGroupState> = {}): SharedGroupStat
     pausedRecords: [],
     uploadComplete: true,
     pendingKey: null,
+    serverCreated: true,
     ...over,
   };
 }
@@ -153,6 +156,7 @@ export function result(
 export interface FakeApi extends SyncApi {
   push: jest.Mock<Promise<PushResponse>, [string, ChangeInput[]]>;
   pullAll: jest.Mock<Promise<{ seq: number; changes: ChangeRecord[] }>, [string, number]>;
+  createGroup: jest.Mock<Promise<CreateGroupResponse>, [CreateGroupRequest]>;
   calls: string[];
 }
 

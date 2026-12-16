@@ -33,6 +33,11 @@ export interface SharedGroupState {
   uploadComplete: boolean;
   /** Neuer Schluessel waehrend einer Schluesselerneuerung. */
   pendingKey: string | null;
+  /**
+   * false, solange das Teilen die Gruppe noch nicht sicher auf dem Server angelegt hat (Ruling 18);
+   * der Abgleich ueberspringt die Gruppe dann, das Teilen setzt fort. Fehlt im JSON -> true.
+   */
+  serverCreated: boolean;
 }
 
 export type Decision =
@@ -70,6 +75,7 @@ export function sharedGroupStateToJson(s: SharedGroupState): Record<string, unkn
     pausedRecords: s.pausedRecords,
     uploadComplete: s.uploadComplete,
     pendingKey: s.pendingKey,
+    serverCreated: s.serverCreated,
   };
 }
 
@@ -86,6 +92,7 @@ export function sharedGroupStateFromJson(json: Record<string, unknown>): SharedG
     pausedRecords: (json['pausedRecords'] as ChangeRecord[] | undefined) ?? [],
     uploadComplete: json['uploadComplete'] === true,
     pendingKey: (json['pendingKey'] as string | null | undefined) ?? null,
+    serverCreated: json['serverCreated'] !== false,
   };
 }
 

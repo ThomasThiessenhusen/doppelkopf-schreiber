@@ -6,3 +6,7 @@
 export function randomUUID(): string {
   return globalThis.crypto.randomUUID();
 }
+
+export function getRandomBytes(byteCount: number): Uint8Array {
+  return globalThis.crypto.getRandomValues(new Uint8Array(byteCount));
+}

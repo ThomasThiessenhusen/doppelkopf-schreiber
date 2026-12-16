@@ -334,6 +334,29 @@ describe('runSync', () => {
     },
   );
 
+  test('Gruppe noch nicht angelegt (serverCreated false) -> kein Push, kein Pull', async () => {
+    await repositories.syncState().saveGroup(baseState({ serverCreated: false }));
+    await repositories.syncState().saveOutboxEntry(addEntry(mkGame(), 1, 1));
+    const api = fakeApi();
+    const r = await runSync('grp', api);
+    expect(r.kind).toBe('ok');
+    expect(api.calls).toEqual([]);
+    expect(await outbox()).toHaveLength(1);
+  });
+
+  test('uploadComplete wird true, sobald der Ausgang leer ist', async () => {
+    const g = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([g]));
+    await repositories.syncState().saveGroup(baseState({ uploadComplete: false }));
+    await repositories.syncState().saveOutboxEntry(addEntry(g, 1, 1));
+    const api = fakeApi();
+    api.push.mockRejectedValueOnce(new SyncOfflineError());
+    await runSync('grp', api);
+    expect((await repositories.syncState().loadGroup('grp'))!.uploadComplete).toBe(false);
+    await runSync('grp', api);
+    expect((await repositories.syncState().loadGroup('grp'))!.uploadComplete).toBe(true);
+  });
+
   test('offene Spielerfrage: Durchgang haelt an, solange sie offen ist kein Pull', async () => {
     await repositories.syncState().saveGroup(baseState());
     const api = fakeApi();

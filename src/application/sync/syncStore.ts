@@ -11,8 +11,9 @@ import {
 import { withGroupLock } from '@/application/sync/groupLock';
 import { sheetWithGames } from '@/application/sync/payloads';
 import { emitSheetsChanged, subscribeSheetsChanged } from '@/application/sync/sheetEvents';
+import { resumeShare } from '@/application/sync/shareGroup';
 import { runSync, type RunResult } from '@/application/sync/syncRunner';
-import { createSyncApi, type SyncApi } from '@/data/sync/syncApi';
+import { createSyncApi, SyncOfflineError, type SyncApi } from '@/data/sync/syncApi';
 import type { OutboxEntry } from '@/data/sync/syncState';
 import { allGames } from '@/domain/models/gameSheet';
 import { createPlayer } from '@/domain/models/player';
@@ -237,6 +238,22 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
     if (delay !== null && !again.has(groupId)) schedule(groupId, delay);
   }
 
+  /** Setzt ein abgebrochenes Teilen fort; Fehler nie still (Ruling 15 e). */
+  async function resumePendingShare(groupId: string): Promise<void> {
+    try {
+      await resumeShare(groupId, api);
+    } catch (e) {
+      if (e instanceof SyncOfflineError) {
+        patch(groupId, { status: 'offline' });
+        return;
+      }
+      console.warn('Teilen fortsetzen fehlgeschlagen', groupId, e);
+      const prev = get().byGroup[groupId] ?? EMPTY;
+      const text = e instanceof Error ? e.message : String(e);
+      patch(groupId, { notices: [...prev.notices, { kind: 'syncError', text }] });
+    }
+  }
+
   return {
     byGroup: {},
 
@@ -274,6 +291,11 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
         for (const g of groups) {
           if (g.status === 'unshared') {
             patch(g.groupId, { status: 'unshared' });
+            continue;
+          }
+          if (!g.serverCreated) {
+            // Ruling 18: abgebrochenes Teilen beim Start (Rueckkehr in den Vordergrund) fortsetzen.
+            if (wasBackground) void resumePendingShare(g.groupId);
             continue;
           }
           if (running.has(g.groupId)) continue;

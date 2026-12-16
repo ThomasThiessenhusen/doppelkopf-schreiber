@@ -99,6 +99,39 @@ describe('syncStore Takt und Backoff', () => {
     expect(pullTimes(start)).toEqual([0, 60000, 120000]);
   });
 
+  test('beim Start wird ein abgebrochenes Teilen fortgesetzt', async () => {
+    jest.useFakeTimers();
+    await repositories.rawSheetGroup().save({
+      id: 'grp',
+      name: 'Stammtisch',
+      type: 'season',
+      createdAt: new Date('2026-12-01T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-01T10:00:00.000Z'),
+      dirty: false,
+    });
+    await repositories.settings().save({
+      ...(await repositories.settings().load()),
+      displayName: 'Anna',
+    });
+    await repositories.rawGameSheet().save(sheetWith([mkGame()]));
+    await repositories
+      .syncState()
+      .saveGroup(
+        baseState({ groupKey: 'a'.repeat(32), adminToken: 'b'.repeat(32), serverCreated: false }),
+      );
+    api.createGroup.mockImplementation(async (req) => ({
+      groupKey: req.groupKey,
+      adminToken: req.adminToken,
+      seq: req.initial.length,
+    }));
+    useSyncStore.getState().setFocus(null, 'foreground');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(api.createGroup).toHaveBeenCalledTimes(1);
+    expect(api.createGroup.mock.calls[0]![0].groupKey).toBe('a'.repeat(32));
+    expect((await repositories.syncState().loadGroup('grp'))!.serverCreated).toBe(true);
+    expect(api.push).toHaveBeenCalled();
+  });
+
   test('im Hintergrund kein Durchgang', async () => {
     jest.useFakeTimers();
     useSyncStore.getState().setFocus('grp', 'sheetOpen');

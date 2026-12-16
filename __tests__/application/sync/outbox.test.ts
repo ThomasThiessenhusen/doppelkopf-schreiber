@@ -37,6 +37,7 @@ function state(over: Partial<SharedGroupState> = {}): SharedGroupState {
     pausedRecords: [],
     uploadComplete: true,
     pendingKey: null,
+    serverCreated: true,
     ...over,
   };
 }

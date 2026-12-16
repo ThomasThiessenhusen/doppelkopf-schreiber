@@ -46,11 +46,18 @@ export async function runSync(groupId: string, api: SyncApi): Promise<RunResult>
   if (loaded === null || loaded.status === 'unshared') {
     return { kind: 'unshared', reason: 'not_found' };
   }
+  // Ruling 18: Teilen noch nicht abgeschlossen -> weder senden noch lesen (kein falsches 404).
+  if (!loaded.serverCreated) return ok(groupId, [], null, []);
   let state: SharedGroupState = loaded;
 
   try {
     const pushed = await pushOutbox(state, api);
     state = pushed.state;
+    if (!state.uploadComplete && (await sync.loadOutbox(groupId)).length === 0) {
+      // Ruling 18: Hochladen nach dem Teilen abgeschlossen, sobald der Ausgang leer ist.
+      state = { ...state, uploadComplete: true };
+      await sync.saveGroup(state);
+    }
 
     const notices: Notice[] = [...pushed.notices];
     const changed: string[] = [];
