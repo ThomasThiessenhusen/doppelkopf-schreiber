@@ -45,22 +45,43 @@ async function inSharedGroup(sheet: GameSheet): Promise<boolean> {
   return state !== null && state.status === 'shared';
 }
 
+/** Laufende saveEdit-Aufrufe; solange > 0, wird ein Neuladen nur vorgemerkt (Ruling 17). */
+let savesInFlight = 0;
+let reloadPending = false;
+
 export const useSheetStore = create<SheetStoreState>((set, get) => {
   /**
-   * Zeigt `next` sofort und speichert per saveEdit (Basis = bisher angezeigter Stand, Ruling 16 a);
-   * danach gilt der gespeicherte Stand. Scheitert das Speichern, kommt `prev` zurueck (Ruling 16 d).
+   * Zeigt `next` sofort und speichert per saveEdit (Basis = bisher angezeigter Stand, Ruling 16 a).
+   * Endet das letzte laufende Speichern, gilt der gespeicherte Stand (enthaelt auch inzwischen
+   * empfangene Spiele), danach ein vorgemerktes Neuladen. Scheitert das Speichern, kommt `prev`
+   * zurueck (Ruling 16 d).
    */
   async function commitEdit(prev: GameSheet, next: GameSheet): Promise<void> {
     set({ state: asyncData(next) });
+    savesInFlight += 1;
     let saved: GameSheet;
     try {
       saved = await repositories.gameSheet().saveEdit(prev, next);
     } catch (e) {
+      savesInFlight -= 1;
       if (shows(next)) set({ state: asyncData(prev) });
+      runPendingReload();
       throw e;
     }
-    if (shows(next)) set({ state: asyncData(saved) });
+    savesInFlight -= 1;
+    const cur = get().state;
+    if (savesInFlight === 0 && cur.status === 'data' && cur.value.id === saved.id) {
+      set({ state: asyncData(saved) });
+    }
     useSheetListStore.getState().upsertLocal(saved);
+    runPendingReload();
+  }
+
+  function runPendingReload(): void {
+    if (savesInFlight > 0 || !reloadPending) return;
+    reloadPending = false;
+    const cur = get().state;
+    if (cur.status === 'data') void reloadIfOpen([cur.value.id]);
   }
 
   function shows(sheet: GameSheet): boolean {
@@ -165,9 +186,17 @@ export const useSheetStore = create<SheetStoreState>((set, get) => {
 async function reloadIfOpen(sheetIds: readonly string[]): Promise<void> {
   const cur = useSheetStore.getState().state;
   if (cur.status !== 'data' || !sheetIds.includes(cur.value.id)) return;
+  if (savesInFlight > 0) {
+    reloadPending = true;
+    return;
+  }
   const fresh = await repositories.gameSheet().load(cur.value.id);
   const now = useSheetStore.getState().state;
-  // Laeuft inzwischen eine Bearbeitung, bringt deren saveEdit den neuen Stand.
+  // Inzwischen begonnene Bearbeitung: nach ihrem Ende erneut laden.
+  if (savesInFlight > 0) {
+    reloadPending = true;
+    return;
+  }
   if (now.status !== 'data' || now.value !== cur.value) return;
   useSheetStore.setState({
     state:

@@ -8,10 +8,12 @@ import {
   canAddGame,
   ensureGroupPlayer,
   NameTakenError,
+  rebaseEdit,
   StaleSheetError,
   SyncLimitError,
 } from '@/application/sync/syncingRepositories';
-import { setSyncApiForTest, useSyncStore } from '@/application/sync/syncStore';
+import { emitSheetsChanged } from '@/application/sync/sheetEvents';
+import { setSyncApiForTest, useSyncStore, withGroupLock } from '@/application/sync/syncStore';
 import { allGames } from '@/domain/models/gameSheet';
 import { GroupType } from '@/domain/models/groupType';
 import type { SheetGroup } from '@/domain/models/sheetGroup';
@@ -389,5 +391,59 @@ describe('Drei-Wege-Speichern, Alias, Grenzen, Backup (Ruling 16)', () => {
     expect(stored?.title).toBeNull();
     expect([...allGames(stored!)]).toHaveLength(1);
     expect(await outbox()).toHaveLength(0);
+  });
+});
+
+describe('Anzeige waehrend Speichern, Kopf je Feld (Ruling 17)', () => {
+  test('Reload waehrend laufendem saveEdit verdeckt die eigene Aenderung nicht', async () => {
+    const mine = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([mine]));
+    await useSheetStore.getState().load('sh1');
+    // Ein Durchgang haelt den Gruppen-Lock; das Speichern wartet darauf.
+    let release: () => void = () => {};
+    const held = withGroupLock('grp', () => new Promise<void>((r) => (release = r)));
+    const added = mkGame();
+    const saving = useSheetStore.getState().addGame(added);
+    await new Promise((r) => setImmediate(r));
+    const remote = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([mine, remote]));
+    emitSheetsChanged(['sh1']);
+    await new Promise((r) => setImmediate(r));
+
+    const during = useSheetStore.getState().state;
+    expect(during.status === 'data' && [...allGames(during.value)].map((g) => g.id)).toContain(
+      added.id,
+    );
+
+    release();
+    await held;
+    await saving;
+    await new Promise((r) => setImmediate(r));
+    const after = useSheetStore.getState().state;
+    expect(after.status === 'data' && [...allGames(after.value)].map((g) => g.id)).toEqual([
+      mine.id,
+      remote.id,
+      added.id,
+    ]);
+  });
+
+  test('Kopf-Rebase uebernimmt nur geaenderte Felder', () => {
+    const base = sheetWith([]);
+    const remotePlayed = new Date('2026-12-05T18:00:00.000Z');
+    const stored = { ...sheetWith([mkGame()]), playedAt: remotePlayed };
+    const edited = { ...base, title: 'Neu' };
+    const result = rebaseEdit(stored, base, edited);
+    expect(result.title).toBe('Neu');
+    expect(result.playedAt).toEqual(remotePlayed);
+    expect([...allGames(result)]).toHaveLength(1);
+  });
+
+  test('saveEdit auf fremd geloeschten geteilten Bogen -> StaleSheetError', async () => {
+    const base = sheetWith([]);
+    await expect(
+      repositories.gameSheet().saveEdit(base, { ...base, title: 'x' }),
+    ).rejects.toBeInstanceOf(StaleSheetError);
+    expect(await outbox()).toHaveLength(0);
+    expect(await repositories.gameSheet().load('sh1')).toBeNull();
   });
 });

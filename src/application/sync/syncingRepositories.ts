@@ -290,9 +290,16 @@ function sheetKey(sheet: GameSheet): string {
 export function rebaseEdit(stored: GameSheet, base: GameSheet, edited: GameSheet): GameSheet {
   if (sheetKey(stored) === sheetKey(base)) return edited;
   const ops = diffSheet(base, edited);
-  const head = ops.some((o) => o.kind === 'sheetUpsert')
-    ? edited
-    : { ...stored, updatedAt: edited.updatedAt, dirty: edited.dirty };
+  // Kopf je Feld (Ruling 17): nur die vom Nutzer geaenderten Felder ueberschreiben den Stand.
+  const head: Record<string, unknown> = {
+    ...stored,
+    updatedAt: edited.updatedAt,
+    dirty: edited.dirty,
+  };
+  for (const k of Object.keys(edited) as (keyof GameSheet)[]) {
+    if (HEAD_SKIP.has(k)) continue;
+    if (JSON.stringify(base[k]) !== JSON.stringify(edited[k])) head[k] = edited[k];
+  }
   const games = [...allGames(stored)];
   for (const op of ops) {
     if (op.kind === 'gameDelete') {
@@ -305,8 +312,11 @@ export function rebaseEdit(stored: GameSheet, base: GameSheet, edited: GameSheet
       games.push(op.game);
     }
   }
-  return sheetWithGames(head, games);
+  return sheetWithGames(head as unknown as GameSheet, games);
 }
+
+/** Keine Kopf-Felder: Identitaet, Spiele und Verwaltung. */
+const HEAD_SKIP = new Set<string>(['id', 'rounds', 'updatedAt', 'dirty']);
 
 /** true, wenn `after` Spiele von `before` nicht mehr enthaelt. */
 function dropsGames(before: GameSheet, after: GameSheet): boolean {
@@ -413,7 +423,12 @@ export function wrapGameSheetRepository(
       const saved = await capture(
         edited.id,
         edited.groupId,
-        (before, shared) => (shared && before !== null ? rebaseEdit(before, base, edited) : edited),
+        (before, shared) => {
+          if (!shared) return edited;
+          // Fremd geloescht: nie still neu anlegen (Ruling 17).
+          if (before === null) throw new StaleSheetError();
+          return rebaseEdit(before, base, edited);
+        },
         false,
         saveSheet,
       );
