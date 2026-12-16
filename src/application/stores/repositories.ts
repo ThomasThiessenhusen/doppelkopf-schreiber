@@ -20,6 +20,11 @@ import {
   createLocalSheetGroupRepository,
   type SheetGroupRepository,
 } from '@/data/repositories/sheetGroupRepository';
+import {
+  wrapGameSheetRepository,
+  wrapSheetGroupRepository,
+  type CaptureDeps,
+} from '@/application/sync/syncingRepositories';
 
 /**
  * Repository-Singletons. Stores rufen `repositories.xyz()` auf, statt eine
@@ -34,18 +39,43 @@ let _player: PlayerRepository = createLocalPlayerRepository(_initialStorage);
 let _settings: SettingsRepository = createLocalSettingsRepository(_initialStorage);
 let _sheetGroup: SheetGroupRepository = createLocalSheetGroupRepository(_initialStorage);
 let _syncState: SyncStateRepository = createLocalSyncStateRepository(_initialStorage);
+let _onQueued: (groupId: string) => void = () => {};
+
+/** Abhaengigkeiten der Aenderungserfassung (lesen immer die aktuellen Instanzen). */
+const _captureDeps: CaptureDeps = {
+  get syncState() {
+    return _syncState;
+  },
+  get player() {
+    return _player;
+  },
+  // Leer: der Abgleich setzt beim Senden den aktuellen Geraetenamen ein.
+  deviceName: () => '',
+  onQueued: (groupId) => _onQueued(groupId),
+};
+
+let _syncingGameSheet: GameSheetRepository = wrapGameSheetRepository(_gameSheet, _captureDeps);
+let _syncingSheetGroup: SheetGroupRepository = wrapSheetGroupRepository(_sheetGroup, _captureDeps);
+
+/** Der syncStore meldet sich hier an: nach jeder erfassten Aenderung ein Abgleich-Durchgang. */
+export function setSyncQueuedListener(fn: (groupId: string) => void): void {
+  _onQueued = fn;
+}
 
 export const repositories = {
-  gameSheet: (): GameSheetRepository => _gameSheet,
+  /** Mit Aenderungserfassung fuer geteilte Gruppen (nur App-Code). */
+  gameSheet: (): GameSheetRepository => _syncingGameSheet,
   player: (): PlayerRepository => _player,
   settings: (): SettingsRepository => _settings,
-  sheetGroup: (): SheetGroupRepository => _sheetGroup,
+  /** Mit Aenderungserfassung fuer geteilte Gruppen (nur App-Code). */
+  sheetGroup: (): SheetGroupRepository => _syncingSheetGroup,
   /** Inneres Repository ohne Aenderungserfassung (Abgleich schreibt nur hierueber). */
   rawGameSheet: (): GameSheetRepository => _gameSheet,
   /** Inneres Repository ohne Aenderungserfassung (Abgleich schreibt nur hierueber). */
   rawSheetGroup: (): SheetGroupRepository => _sheetGroup,
   syncState: (): SyncStateRepository => _syncState,
   storage: (): LocalStorage => _storage,
+  captureDeps: (): CaptureDeps => _captureDeps,
 };
 
 /**
@@ -62,10 +92,16 @@ export function _overrideRepositoriesForTest(
     storage: LocalStorage;
   }>,
 ): void {
-  if (overrides.gameSheet) _gameSheet = overrides.gameSheet;
+  if (overrides.gameSheet) {
+    _gameSheet = overrides.gameSheet;
+    _syncingGameSheet = wrapGameSheetRepository(_gameSheet, _captureDeps);
+  }
   if (overrides.player) _player = overrides.player;
   if (overrides.settings) _settings = overrides.settings;
-  if (overrides.sheetGroup) _sheetGroup = overrides.sheetGroup;
+  if (overrides.sheetGroup) {
+    _sheetGroup = overrides.sheetGroup;
+    _syncingSheetGroup = wrapSheetGroupRepository(_sheetGroup, _captureDeps);
+  }
   if (overrides.syncState) _syncState = overrides.syncState;
   if (overrides.storage) _storage = overrides.storage;
 }

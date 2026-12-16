@@ -19,10 +19,12 @@ import {
 } from '@/application/stores/asyncState';
 import { repositories } from '@/application/stores/repositories';
 import { useSheetListStore } from '@/application/stores/sheetListStore';
+import { canAddGame, SyncLimitError } from '@/application/sync/syncingRepositories';
 
 export interface SheetStoreState {
   state: AsyncState<GameSheet>;
   load: (sheetId: string) => Promise<void>;
+  /** Wirft SyncLimitError, wenn der geteilte Bogen schon 100 Spiele hat. */
   addGame: (game: Game) => Promise<void>;
   updateGame: (game: Game) => Promise<void>;
   deleteGame: (gameId: string) => Promise<void>;
@@ -33,6 +35,13 @@ export interface SheetStoreState {
   setGroup: (groupId: string | null) => Promise<void>;
   /** Wirft, wenn die Liste fuer diesen Bogen ungueltig ist. */
   setSubstitutions: (subs: readonly Substitution[]) => Promise<void>;
+}
+
+/** Liegt der Bogen in einer geteilten Gruppe? */
+async function inSharedGroup(sheet: GameSheet): Promise<boolean> {
+  if (sheet.groupId === null) return false;
+  const state = await repositories.syncState().loadGroup(sheet.groupId);
+  return state !== null && state.status === 'shared';
 }
 
 async function persist(sheet: GameSheet): Promise<void> {
@@ -58,6 +67,14 @@ export const useSheetStore = create<SheetStoreState>((set, get) => ({
   },
 
   async addGame(game) {
+    const loaded = get().state;
+    if (loaded.status !== 'data') return;
+    if (
+      loaded.value.groupId !== null &&
+      !canAddGame(loaded.value, await inSharedGroup(loaded.value))
+    ) {
+      throw new SyncLimitError();
+    }
     const cur = get().state;
     if (cur.status !== 'data') return;
     const next = sheetWithGame(cur.value, game);

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { repositories } from '@/application/stores/repositories';
+import { repositories, setSyncQueuedListener } from '@/application/stores/repositories';
 import type { Notice, PlayerQuestion } from '@/application/sync/applyRemote';
 import {
   discardWithChain,
@@ -41,6 +41,8 @@ export interface SyncStoreState {
   resolveRejected: (entryId: string) => Promise<void>;
   answerQuestion: (groupId: string, answer: QuestionAnswer) => Promise<void>;
   dismissNotice: (groupId: string, index: number) => void;
+  /** Lokal abkoppeln: Sync-Daten und Ausgang der Gruppe loeschen (nichts wird gesendet). */
+  detachLocal: (groupId: string) => Promise<void>;
 }
 
 /** Takt bei offenem Bogen der Gruppe bzw. sonst im Vordergrund. */
@@ -375,7 +377,29 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
       if (cur === undefined) return;
       patch(groupId, { notices: cur.notices.filter((_, i) => i !== index) });
     },
+
+    async detachLocal(groupId) {
+      await withGroupLock(groupId, async () => {
+        const sync = repositories.syncState();
+        // Zuerst den State: ohne ihn wird die Gruppe nicht mehr abgeglichen.
+        await sync.deleteGroup(groupId);
+        for (const e of await sync.loadOutbox(groupId)) await sync.deleteOutboxEntry(e.id);
+      });
+      again.delete(groupId);
+      await running.get(groupId);
+      clearTimer(groupId);
+      failures.delete(groupId);
+      set((s) => {
+        const { [groupId]: _removed, ...rest } = s.byGroup;
+        return { byGroup: rest };
+      });
+    },
   };
+});
+
+// Jede erfasste lokale Aenderung einer geteilten Gruppe startet einen Durchgang.
+setSyncQueuedListener((groupId) => {
+  void useSyncStore.getState().syncNow(groupId);
 });
 
 /**
