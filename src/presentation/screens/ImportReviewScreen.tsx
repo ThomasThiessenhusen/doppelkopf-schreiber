@@ -9,14 +9,20 @@ import {
   ActivityIndicator,
   Button,
   Card,
+  Dialog,
   Divider,
   HelperText,
   List,
   Menu,
+  Portal,
   Text,
 } from 'react-native-paper';
 
-import { applyImportPlan } from '@/application/import/importApply';
+import {
+  applyImportPlan,
+  countSyncOutboxDiscarded,
+  type ImportResult,
+} from '@/application/import/importApply';
 import {
   buildImportPlan,
   type GroupAction,
@@ -60,6 +66,12 @@ export function ImportReviewScreen({ fileUri }: ImportReviewScreenProps) {
   const [groupActions, setGroupActions] = useState<Record<string, GroupAction>>({});
   const [settingsAction, setSettingsAction] = useState<SettingsAction | null>(null);
   const [applying, setApplying] = useState(false);
+  /** Warnung vor dem Import: ungesendete Aenderungen geteilter Gruppen gehen verloren. */
+  const [outboxWarning, setOutboxWarning] = useState<{ plan: ImportPlan; count: number } | null>(
+    null,
+  );
+  /** Hinweis nach dem Import: uebersprungene Boegen/Verbindungen geteilter Gruppen. */
+  const [importNotice, setImportNotice] = useState<ImportResult | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -147,10 +159,10 @@ export function ImportReviewScreen({ fileUri }: ImportReviewScreenProps) {
     );
   }
 
-  async function onApply() {
+  async function onApply(outboxConfirmed = false, confirmedPlan?: ImportPlan) {
     if (prepared === null) return;
     setApplying(true);
-    const plan: ImportPlan = {
+    const plan: ImportPlan = confirmedPlan ?? {
       players: prepared.initialPlan.players.map((d) => ({
         ...d,
         suggested: playerActions[d.imported.id] ?? d.suggested,
@@ -169,14 +181,32 @@ export function ImportReviewScreen({ fileUri }: ImportReviewScreenProps) {
           : { suggested: settingsAction ?? prepared.initialPlan.settings.suggested },
     };
     try {
-      await applyImportPlan(plan, {
-        settings: prepared.parsed.envelope.payload.settings ?? undefined,
-      });
-      navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
+      const syncGroups = prepared.parsed.envelope.payload.syncGroups;
+      if (!outboxConfirmed && syncGroups !== undefined && syncGroups.length > 0) {
+        const count = await countSyncOutboxDiscarded(syncGroups, plan);
+        if (count > 0) {
+          setOutboxWarning({ plan, count });
+          return;
+        }
+      }
+      await runImport(plan);
     } catch (e) {
       setError(`${e}`);
     } finally {
       setApplying(false);
+    }
+  }
+
+  async function runImport(plan: ImportPlan) {
+    if (prepared === null) return;
+    const result = await applyImportPlan(plan, {
+      settings: prepared.parsed.envelope.payload.settings ?? undefined,
+      syncGroups: prepared.parsed.envelope.payload.syncGroups,
+    });
+    if (result.sharedSheetsSkipped > 0 || result.syncGroupsSkipped > 0) {
+      setImportNotice(result);
+    } else {
+      navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
     }
   }
 
@@ -307,6 +337,58 @@ export function ImportReviewScreen({ fileUri }: ImportReviewScreenProps) {
           {t('exportImport.applyButton')}
         </Button>
       </View>
+
+      <Portal>
+        <Dialog visible={outboxWarning !== null} onDismiss={() => setOutboxWarning(null)}>
+          <Dialog.Title>{t('exportImport.reviewTitle')}</Dialog.Title>
+          <Dialog.Content>
+            <Text variant="bodyMedium">
+              {t('exportImport.importOutboxWarning', { count: outboxWarning?.count ?? 0 })}
+            </Text>
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button onPress={() => setOutboxWarning(null)}>{t('common.cancel')}</Button>
+            <Button
+              mode="contained"
+              onPress={() => {
+                const pending = outboxWarning;
+                setOutboxWarning(null);
+                if (pending !== null) void onApply(true, pending.plan);
+              }}
+            >
+              {t('exportImport.importOutboxConfirm')}
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
+
+        <Dialog visible={importNotice !== null} dismissable={false}>
+          <Dialog.Title>{t('exportImport.importDoneTitle')}</Dialog.Title>
+          <Dialog.Content style={{ gap: 8 }}>
+            {(importNotice?.sharedSheetsSkipped ?? 0) > 0 && (
+              <Text variant="bodyMedium">
+                {t('exportImport.importSharedSkipped', {
+                  count: importNotice?.sharedSheetsSkipped ?? 0,
+                })}
+              </Text>
+            )}
+            {(importNotice?.syncGroupsSkipped ?? 0) > 0 && (
+              <Text variant="bodyMedium">
+                {t('exportImport.importSyncGroupsSkipped', {
+                  count: importNotice?.syncGroupsSkipped ?? 0,
+                })}
+              </Text>
+            )}
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button
+              mode="contained"
+              onPress={() => navigation.reset({ index: 0, routes: [{ name: 'Home' }] })}
+            >
+              {t('common.close')}
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
+      </Portal>
     </ScrollView>
   );
 }

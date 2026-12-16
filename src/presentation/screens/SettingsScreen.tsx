@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Platform, ScrollView, View } from 'react-native';
-import { ActivityIndicator, Button, Text } from 'react-native-paper';
+import { ActivityIndicator, Button, Dialog, Portal, Text } from 'react-native-paper';
 
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -9,6 +9,7 @@ import type { RootStackParamList } from '@/navigation/types';
 import { pickImportFile } from '@/data/import/pickImportFile';
 
 import { exportBackup } from '@/application/export/exportService';
+import type { ExportFile } from '@/application/export/exportTypes';
 import { formatAppVersion, getAppVersionInfo } from '@/core/appVersion';
 import { saveExportToFile, shareExport } from '@/data/export/fileShare';
 import type { LanguagePreference } from '@/domain/models/appSettings';
@@ -19,6 +20,7 @@ import { storageModeKey } from '@/presentation/i18n/storageModeKey';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
 import { useStorageMode } from '@/presentation/hooks/useStorageMode';
 import { OptionSelect } from '@/presentation/widgets/OptionSelect';
+import { DisplayNameDialog } from '@/presentation/screens/sync/DisplayNameDialog';
 import { SpecialPointsSwitches } from '@/presentation/widgets/SpecialPointsSwitches';
 
 export function SettingsScreen() {
@@ -30,6 +32,12 @@ export function SettingsScreen() {
   const setLanguage = useSettingsStore((s) => s.setLanguage);
   const setDisabledSpecialPoints = useSettingsStore((s) => s.setDisabledSpecialPoints);
   const storageMode = useStorageMode();
+  const [nameDialog, setNameDialog] = useState(false);
+  /** Backup mit Zugangsschluesseln geteilter Gruppen wartet auf die Bestaetigung des Hinweises. */
+  const [pendingBackup, setPendingBackup] = useState<{
+    file: ExportFile;
+    mode: 'share' | 'save';
+  } | null>(null);
 
   useEffect(() => {
     void load();
@@ -51,6 +59,26 @@ export function SettingsScreen() {
         </Text>
       </View>
     );
+  }
+
+  async function deliverBackup(file: ExportFile, mode: 'share' | 'save') {
+    try {
+      if (mode === 'share') await shareExport(file);
+      else await saveExportToFile(file);
+    } catch (e) {
+      console.error(t('exportImport.exportFailed'), e);
+    }
+  }
+
+  /** Ruling 27: enthaelt das Backup Zugangsschluessel geteilter Gruppen, erst warnen. */
+  async function startBackup(mode: 'share' | 'save') {
+    try {
+      const file = await exportBackup();
+      if ((file.envelope.payload.syncGroups?.length ?? 0) > 0) setPendingBackup({ file, mode });
+      else await deliverBackup(file, mode);
+    } catch (e) {
+      console.error(t('exportImport.exportFailed'), e);
+    }
   }
 
   async function onLanguageChange(next: LanguagePreference) {
@@ -88,6 +116,20 @@ export function SettingsScreen() {
       </View>
 
       <View style={{ gap: 12 }}>
+        <Text variant="titleMedium">{t('sync.displayNameTitle')}</Text>
+        <Text variant="bodySmall">{t('sync.displayNameHint')}</Text>
+        <Text variant="bodyLarge">{state.value.displayName ?? t('sync.displayNameNotSet')}</Text>
+        <Button
+          mode="contained-tonal"
+          icon="account-edit"
+          style={{ alignSelf: 'flex-start' }}
+          onPress={() => setNameDialog(true)}
+        >
+          {t('sync.displayNameChange')}
+        </Button>
+      </View>
+
+      <View style={{ gap: 12 }}>
         <Text variant="titleMedium">{t('settings.languageTitle')}</Text>
         <OptionSelect<LanguagePreference>
           value={state.value.language}
@@ -108,14 +150,7 @@ export function SettingsScreen() {
           mode="contained-tonal"
           icon="export"
           onPress={() => {
-            void (async () => {
-              try {
-                const file = await exportBackup();
-                await shareExport(file);
-              } catch (e) {
-                console.error(t('exportImport.exportFailed'), e);
-              }
-            })();
+            void startBackup('share');
           }}
         >
           {Platform.OS === 'android'
@@ -127,14 +162,7 @@ export function SettingsScreen() {
             mode="contained-tonal"
             icon="content-save"
             onPress={() => {
-              void (async () => {
-                try {
-                  const file = await exportBackup();
-                  await saveExportToFile(file);
-                } catch (e) {
-                  console.error(t('exportImport.exportFailed'), e);
-                }
-              })();
+              void startBackup('save');
             }}
           >
             {t('exportImport.saveBackupButton')}
@@ -175,6 +203,29 @@ export function SettingsScreen() {
           {formatAppVersion(getAppVersionInfo(), t('settings.buildLabel'))}
         </Text>
       </View>
+
+      <DisplayNameDialog visible={nameDialog} onDismiss={() => setNameDialog(false)} />
+      <Portal>
+        <Dialog visible={pendingBackup !== null} onDismiss={() => setPendingBackup(null)}>
+          <Dialog.Title>{t('exportImport.exportBackupButton')}</Dialog.Title>
+          <Dialog.Content>
+            <Text variant="bodyMedium">{t('exportImport.backupSyncWarning')}</Text>
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button onPress={() => setPendingBackup(null)}>{t('common.cancel')}</Button>
+            <Button
+              mode="contained"
+              onPress={() => {
+                const pending = pendingBackup;
+                setPendingBackup(null);
+                if (pending !== null) void deliverBackup(pending.file, pending.mode);
+              }}
+            >
+              {t('exportImport.backupSyncContinue')}
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
+      </Portal>
     </ScrollView>
   );
 }
