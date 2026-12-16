@@ -46,7 +46,9 @@ export type Notice = {
     | 'placeholderNameTaken'
     | 'recordSkipped'
     | 'changeRejected'
-    | 'syncError';
+    | 'syncError'
+    /** Beitritt: die bisherige lokale Fassung der Gruppe wurde als eigene Gruppe behalten. */
+    | 'localCopyKept';
   text: string;
 };
 

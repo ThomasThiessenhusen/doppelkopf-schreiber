@@ -283,11 +283,13 @@ describe('applyJoin', () => {
     expect(await repositories.syncState().loadGroup('grp')).toBeNull();
   });
 
-  test('erneuter Beitritt nach Schluesselwechsel behaelt adminToken und reiht fehlende lokale Spiele ein', async () => {
+  /** Gruppe `grp` lokal mit Boegen `shS` (zwei lokale Spiele) und `mine`, State `unshared` mit Admin-Token. */
+  async function setupUnshared(
+    extraGame?: ReturnType<typeof mkGame>,
+  ): Promise<{ local1: ReturnType<typeof mkGame>; local2: ReturnType<typeof mkGame> }> {
     await repositories.rawSheetGroup().save({ ...GROUP, name: 'Alt' });
-    const local1 = mkGame();
+    const local1 = extraGame ?? mkGame();
     const local2 = mkGame();
-    // shS lokal mit zwei Spielen, die der Server nicht kennt; `mine` nur lokal.
     await repositories.rawGameSheet().save(sheetWith([local1, local2], 'shS'));
     await repositories.rawGameSheet().save(sheetWith([mkGame()], 'mine'));
     await repositories.syncState().saveGroup({
@@ -323,27 +325,62 @@ describe('applyJoin', () => {
       decision: null,
       chainedTo: null,
     });
+    return { local1, local2 };
+  }
 
+  test('Wiederbeitritt nach Schluesselwechsel behaelt die alte Fassung als lokale Kopie', async () => {
+    const { local1, local2 } = await setupUnshared();
     const { snap, ids } = snapshot(3);
+
     const res = await applyJoin(snap, LINK_ALL);
-    expect(res.alreadyJoined).toBe(false);
+
+    const copyNotice = res.notices.find((n) => n.kind === 'localCopyKept');
+    expect(copyNotice?.text).toContain('Alt (lokale Kopie)');
+    const groups = await repositories.rawSheetGroup().loadAll();
+    const copy = groups.find((g) => g.name === 'Alt (lokale Kopie)')!;
+    expect(copy.id).not.toBe('grp');
+    expect(copy.type).toBe(GroupType.season);
+
+    const sheets = await repositories.rawGameSheet().loadAll();
+    const inCopy = sheets.filter((s) => s.groupId === copy.id);
+    expect(inCopy).toHaveLength(2);
+    expect(inCopy.map((s) => s.id)).not.toContain('shS');
+    expect(inCopy.map((s) => s.id)).not.toContain('mine');
+    const copyGames = inCopy.map((s) => [...allGames(s)].map((g) => g.id)).sort();
+    expect(copyGames).toContainEqual([local1.id, local2.id]);
+    expect(copyGames.map((g) => g.length).sort()).toEqual([1, 2]);
+
+    // Die geteilte Gruppe hat nur den Server-Stand.
+    expect((await repositories.rawSheetGroup().load('grp'))?.name).toBe('Stammtisch');
+    const shS = await repositories.rawGameSheet().load('shS');
+    expect(shS?.groupId).toBe('grp');
+    expect([...allGames(shS!)].map((g) => g.id)).toEqual(ids);
+    expect(await repositories.rawGameSheet().load('mine')).toBeNull();
+  });
+
+  test('Wiederbeitritt uebernimmt keinen adminToken und laedt nichts hoch', async () => {
+    await setupUnshared();
+    await applyJoin(snapshot(3).snap, LINK_ALL);
 
     const state = await repositories.syncState().loadGroup('grp');
-    expect(state).toMatchObject({ status: 'shared', groupKey: KEY, adminToken: 'adm' });
-    expect(state?.uploadComplete).toBe(false);
-    const shS = await repositories.rawGameSheet().load('shS');
-    expect([...allGames(shS!)].map((g) => g.id)).toEqual([...ids, local1.id, local2.id]);
-    const queue = await repositories.syncState().loadOutbox('grp');
-    expect(queue.map((e) => [e.change.entityId, e.change.expectedGameNumber])).toEqual([
-      [local1.id, 4],
-      [local2.id, 5],
-    ]);
-    expect(queue.find((e) => e.id === 'old')).toBeUndefined();
+    expect(state).toMatchObject({ status: 'shared', groupKey: KEY, adminToken: null });
+    expect(state?.uploadComplete).toBe(true);
+    expect(await repositories.syncState().loadOutbox('grp')).toEqual([]);
 
-    const mine = await repositories.rawGameSheet().load('mine');
-    expect(mine?.groupId).toBeNull();
-    expect([...allGames(mine!)]).toHaveLength(1);
-    expect((await repositories.rawSheetGroup().load('grp'))?.name).toBe('Stammtisch');
+    await useSyncStore.getState().syncNow('grp');
+    expect(api.push).not.toHaveBeenCalled();
+  });
+
+  test('Wiederbeitritt mit unverknuepftem Spieler in lokalen Spielen gelingt', async () => {
+    const odd = { ...mkGame(), contraPlayerIds: ['l3', 'zzz'] };
+    await setupUnshared(odd);
+
+    const res = await applyJoin(snapshot(2).snap, LINK_ALL);
+
+    expect(res.alreadyJoined).toBe(false);
+    const all = await repositories.rawGameSheet().loadAll();
+    expect(all.flatMap((s) => [...allGames(s)]).map((g) => g.id)).toContain(odd.id);
+    expect((await repositories.syncState().loadGroup('grp'))?.status).toBe('shared');
   });
 
   test('verbotene IDs: Spieler nicht im Plan, Gruppen-ID wird abgelehnt', async () => {

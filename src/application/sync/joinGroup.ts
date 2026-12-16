@@ -5,16 +5,14 @@ import {
   type LocalView,
   type Notice,
 } from '@/application/sync/applyRemote';
-import type { SheetOp } from '@/application/sync/captureChanges';
-import { opsToEntries } from '@/application/sync/outbox';
 import { withGroupLock } from '@/application/sync/groupLock';
 import { emitSheetsChanged } from '@/application/sync/sheetEvents';
 import { useSyncStore } from '@/application/sync/syncStore';
+import { newId } from '@/core/id';
 import type { SyncApi } from '@/data/sync/syncApi';
 import type { ChangeRecord } from '@/data/sync/syncApiTypes';
-import type { OutboxEntry, PlayerLink, SharedGroupState } from '@/data/sync/syncState';
-import type { Game } from '@/domain/models/game';
-import { allGames, type GameSheet } from '@/domain/models/gameSheet';
+import type { PlayerLink, SharedGroupState } from '@/data/sync/syncState';
+import type { GameSheet } from '@/domain/models/gameSheet';
 import { GroupType } from '@/domain/models/groupType';
 import { createPlayer, type Player } from '@/domain/models/player';
 import type { SheetGroup } from '@/domain/models/sheetGroup';
@@ -200,9 +198,9 @@ export interface JoinResult {
  * Server-Stand -> Speichern ueber die inneren Repositories im Gruppen-Lock. Andere lokale Gruppen
  * und Boegen bleiben unberuehrt. Schon geteilte Gruppen-ID: gleicher Schluessel -> nur Abgleich,
  * anderer -> JoinConflictError; lokale Gruppe ohne Sync-Zustand -> JoinConflictError. Nach
- * abgekoppelter Gruppe (`unshared`) ist ein Beitritt erlaubt: adminToken bleibt, lokale Spiele, die
- * dem Server fehlen, werden als neue Spiele in den Ausgang gelegt, lokale Boegen ohne Server-Stand
- * nur abgekoppelt. Danach startet ein normaler Abgleich.
+ * abgekoppelter Gruppe (`unshared`) bleibt die bisherige lokale Fassung als eigene Gruppe
+ * ("(lokale Kopie)", Ruling 24); es wird nie zusammengefuehrt, kein adminToken uebernommen,
+ * nichts hochgeladen. Danach startet ein normaler Abgleich.
  */
 export async function applyJoin(
   snapshot: JoinSnapshot,
@@ -293,6 +291,32 @@ async function joinLocked(
     links[r.entityId] = { ...links[keptId]!, aliasOf: keptId };
   }
 
+  // Ruling 24: nach abgekoppelter Gruppe wird nie zusammengefuehrt; die bisherige lokale Fassung
+  // bleibt als eigene Gruppe (neue Bogen-IDs, Spiele unveraendert) und der Beitritt beginnt frisch.
+  const notices: Notice[] = [];
+  const changed: string[] = [];
+  if (old !== null) {
+    const before = await repositories.rawGameSheet().loadAll();
+    const mine = before.filter((s) => s.groupId === groupId);
+    if (mine.length > 0) {
+      const now = new Date();
+      const copy: SheetGroup = {
+        id: newId(),
+        name: `${existingGroup?.name ?? str(groupRec.payload, 'name') ?? ''} (lokale Kopie)`,
+        type: existingGroup?.type ?? GroupType.season,
+        createdAt: now,
+        updatedAt: now,
+        dirty: false,
+      };
+      await repositories.rawSheetGroup().save(copy);
+      for (const s of mine) {
+        await repositories.rawGameSheet().save({ ...s, id: newId(), groupId: copy.id });
+        await repositories.rawGameSheet().delete(s.id);
+        changed.push(s.id);
+      }
+      notices.push({ kind: 'localCopyKept', text: copy.name });
+    }
+  }
   const allSheets = await repositories.rawGameSheet().loadAll();
   const createdAt = new Date(groupRec.at);
   const baseGroup: SheetGroup = existingGroup ?? {
@@ -307,7 +331,7 @@ async function joinLocked(
   const state: SharedGroupState = {
     groupId,
     groupKey: snapshot.key,
-    adminToken: old?.adminToken ?? null,
+    adminToken: null,
     lastSeq: 0,
     status: 'shared',
     versions: {},
@@ -318,76 +342,33 @@ async function joinLocked(
     pendingKey: null,
     serverCreated: true,
   };
-  // Lokale Spiele der Gruppe, die der Server nicht kennt, bleiben erhalten (Ruling 22 d).
-  const pendingGames = new Map<string, readonly Game[]>();
-  for (const s of allSheets) {
-    if (s.groupId === groupId) pendingGames.set(s.id, [...allGames(s)]);
-  }
   const view: LocalView = {
     sheets: new Map<string, GameSheet>(allSheets.map((s) => [s.id, s])),
     players: [...localPlayers, ...created],
-    pendingGames,
+    pendingGames: new Map(),
     group: baseGroup,
   };
   const r = applyRemote(state, snapshot.records, view);
-
-  // Lokale Spiele, die nach dem Uebernehmen nicht in der Server-Reihenfolge stehen: neu einreihen.
-  const ops: SheetOp[] = [];
-  const counts = new Map<string, number>();
-  for (const s of r.sheetsToSave) {
-    const order = new Set(Object.hasOwn(r.state.gameOrder, s.id) ? r.state.gameOrder[s.id] : []);
-    counts.set(s.id, order.size);
-    for (const g of allGames(s)) {
-      if (!order.has(g.id)) ops.push({ kind: 'gameAdd', sheetId: s.id, game: g });
-    }
-  }
-  const toGroup = new Map<string, string>();
-  for (const [gid, l] of Object.entries(r.state.playerLinks)) {
-    if (l.aliasOf === undefined) toGroup.set(l.localPlayerId, gid);
-  }
-  const entries: OutboxEntry[] =
-    ops.length === 0
-      ? []
-      : opsToEntries(r.state, ops, {
-          deviceName,
-          nextSeqNo: 1,
-          localGameCount: (sheetId) => {
-            const n = (counts.get(sheetId) ?? 0) + 1;
-            counts.set(sheetId, n);
-            return n;
-          },
-          toGroup,
-          pending: [],
-        });
-
-  // Erneuter Beitritt: lokale Boegen dieser Gruppe, die der Server nicht kennt, nur abkoppeln.
-  const onServer = new Set(
-    snapshot.records.filter((x) => x.kind === 'sheet').map((x) => x.entityId),
-  );
-  const detach = allSheets.filter((s) => s.groupId === groupId && !onServer.has(s.id));
 
   for (const p of [...created, ...r.playersToCreate, ...r.playersToUpdate]) {
     await repositories.player().save(p);
   }
   for (const s of r.sheetsToSave) await repositories.rawGameSheet().save(s);
   for (const id of r.sheetsToDelete) await repositories.rawGameSheet().delete(id);
-  for (const s of detach) await repositories.rawGameSheet().save({ ...s, groupId: null });
   await repositories.rawSheetGroup().save(r.group ?? baseGroup);
 
-  // Erst der neue Ausgang, dann der alte weg: dessen Spiele sind oben neu eingereiht.
+  // Der alte Ausgang gehoert zur bisherigen Fassung (lokale Kopie) und wird nie gesendet.
   const oldOutbox = await sync.loadOutbox(groupId);
-  for (const e of entries) await sync.saveOutboxEntry(e);
   for (const e of oldOutbox) await sync.deleteOutboxEntry(e.id);
   await sync.saveGroup({
     ...r.state,
-    uploadComplete: entries.length === 0,
     // Bei offener Frage reicht lastSeq nur bis vor den fragenden Eintrag (pausedRecords).
     lastSeq: r.question === null ? Math.max(r.state.lastSeq, snapshot.seq) : r.state.lastSeq,
   });
 
   return {
-    changed: [...r.sheetsToSave.map((s) => s.id), ...r.sheetsToDelete, ...detach.map((s) => s.id)],
-    notices: r.notices,
+    changed: [...r.sheetsToSave.map((s) => s.id), ...r.sheetsToDelete, ...changed],
+    notices: [...notices, ...r.notices],
     alreadyJoined: false,
   };
 }
