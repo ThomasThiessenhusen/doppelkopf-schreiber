@@ -3,7 +3,9 @@ import {
   applyJoin,
   buildJoinPlan,
   fetchSnapshot,
+  JoinConflictError,
   JoinDecisionError,
+  JoinSnapshotError,
   NoDisplayNameError,
   parseInviteKey,
   validateJoinDecisions,
@@ -88,6 +90,8 @@ describe('parseInviteKey', () => {
     expect(parseInviteKey(KEY.slice(1))).toBeNull();
     expect(parseInviteKey(`https://mein-naechster-urlaub.de/g/${KEY.slice(1)}`)).toBeNull();
     expect(parseInviteKey(`${KEY}0`)).toBeNull();
+    expect(parseInviteKey(`/g/${KEY}z`)).toBeNull();
+    expect(parseInviteKey(`#join=${KEY}g`)).toBeNull();
     expect(parseInviteKey(`/g/${KEY}0`)).toBeNull();
     expect(parseInviteKey(`${'z'.repeat(32)}`)).toBeNull();
     expect(parseInviteKey('')).toBeNull();
@@ -167,8 +171,8 @@ describe('applyJoin', () => {
     // Reihenfolge der Eintraege im Paket ist egal, es zaehlt seq.
     const shuffled = { ...snap, records: [...snap.records].reverse() };
 
-    const groupId = await applyJoin(shuffled, LINK_ALL);
-    expect(groupId).toBe('grp');
+    const res = await applyJoin(shuffled, LINK_ALL);
+    expect(res).toEqual({ groupId: 'grp', notices: [], alreadyJoined: false });
 
     const sheet = await repositories.rawGameSheet().load('shS');
     expect(sheet?.groupId).toBe('grp');
@@ -228,11 +232,78 @@ describe('applyJoin', () => {
     expect(await repositories.syncState().loadGroup('other')).toBeNull();
   });
 
-  test('erneuter Beitritt: Server-Stand ersetzt, nur lokale Boegen werden abgekoppelt', async () => {
-    await repositories.rawSheetGroup().save({ ...GROUP, name: 'Alt' });
-    // Bogen shS lokal mit anderem Stand, Bogen mine nur lokal (nicht auf dem Server).
-    await repositories.rawGameSheet().save(sheetWith([mkGame(), mkGame()], 'shS'));
+  test('Beitritt meldet uebersprungenen Bogen als Notice', async () => {
+    // Lokaler loser Bogen mit der ID eines Server-Bogens: applyRemote ueberspringt ihn.
+    await repositories.rawGameSheet().save({ ...sheetWith([mkGame()], 'shS'), groupId: null });
+
+    const res = await applyJoin(snapshot(2).snap, LINK_ALL);
+
+    expect(res.notices.map((n) => n.kind)).toContain('recordSkipped');
+    expect(useSyncStore.getState().byGroup['grp']?.notices.map((n) => n.kind)).toContain(
+      'recordSkipped',
+    );
+    expect((await repositories.rawGameSheet().load('shS'))?.groupId).toBeNull();
+  });
+
+  test('erneuter Beitritt mit gleichem Schluessel aendert nichts', async () => {
+    await applyJoin(snapshot(2).snap, LINK_ALL);
+    const before = await repositories.syncState().loadGroup('grp');
+    const sheets = await repositories.rawGameSheet().loadAll();
+
+    const again = await applyJoin(snapshot(4).snap, LINK_ALL);
+
+    expect(again).toEqual({ groupId: 'grp', notices: [], alreadyJoined: true });
+    expect(await repositories.syncState().loadGroup('grp')).toEqual(before);
+    expect(await repositories.rawGameSheet().loadAll()).toEqual(sheets);
+  });
+
+  test('Beitritt mit anderem Schluessel zu geteilter Gruppe -> JoinConflictError', async () => {
+    await applyJoin(snapshot(2).snap, LINK_ALL);
+    const before = await repositories.syncState().loadGroup('grp');
+
+    const other = { ...snapshot(2).snap, key: 'f'.repeat(32) };
+    await expect(applyJoin(other, LINK_ALL)).rejects.toMatchObject({
+      name: 'JoinConflictError',
+      reason: 'alreadyShared',
+    });
+    expect(await repositories.syncState().loadGroup('grp')).toEqual(before);
+  });
+
+  test('praeparierte Gruppen-ID einer lokalen Gruppe -> JoinConflictError, nichts geaendert', async () => {
+    await repositories.rawSheetGroup().save({ ...GROUP, name: 'Meine' });
     await repositories.rawGameSheet().save(sheetWith([mkGame()], 'mine'));
+    const sheets = await repositories.rawGameSheet().loadAll();
+
+    const p = applyJoin(snapshot(2).snap, LINK_ALL);
+    await expect(p).rejects.toBeInstanceOf(JoinConflictError);
+    await expect(p).rejects.toMatchObject({ reason: 'localGroupIdClash' });
+
+    expect((await repositories.rawSheetGroup().load('grp'))?.name).toBe('Meine');
+    expect(await repositories.rawGameSheet().loadAll()).toEqual(sheets);
+    expect(await repositories.syncState().loadGroup('grp')).toBeNull();
+  });
+
+  test('erneuter Beitritt nach Schluesselwechsel behaelt adminToken und reiht fehlende lokale Spiele ein', async () => {
+    await repositories.rawSheetGroup().save({ ...GROUP, name: 'Alt' });
+    const local1 = mkGame();
+    const local2 = mkGame();
+    // shS lokal mit zwei Spielen, die der Server nicht kennt; `mine` nur lokal.
+    await repositories.rawGameSheet().save(sheetWith([local1, local2], 'shS'));
+    await repositories.rawGameSheet().save(sheetWith([mkGame()], 'mine'));
+    await repositories.syncState().saveGroup({
+      groupId: 'grp',
+      groupKey: 'e'.repeat(32),
+      adminToken: 'adm',
+      lastSeq: 7,
+      status: 'unshared',
+      versions: {},
+      playerLinks: {},
+      gameOrder: {},
+      pausedRecords: [],
+      uploadComplete: true,
+      pendingKey: null,
+      serverCreated: true,
+    });
     await repositories.syncState().saveOutboxEntry({
       id: 'old',
       groupId: 'grp',
@@ -240,8 +311,8 @@ describe('applyJoin', () => {
       change: {
         clientChangeId: 'old',
         kind: 'game',
-        entityId: 'x',
-        sheetId: 'mine',
+        entityId: local1.id,
+        sheetId: 'shS',
         baseVersion: 0,
         expectedGameNumber: 1,
         forceAppend: false,
@@ -254,16 +325,44 @@ describe('applyJoin', () => {
     });
 
     const { snap, ids } = snapshot(3);
-    await applyJoin(snap, LINK_ALL);
+    const res = await applyJoin(snap, LINK_ALL);
+    expect(res.alreadyJoined).toBe(false);
 
+    const state = await repositories.syncState().loadGroup('grp');
+    expect(state).toMatchObject({ status: 'shared', groupKey: KEY, adminToken: 'adm' });
+    expect(state?.uploadComplete).toBe(false);
     const shS = await repositories.rawGameSheet().load('shS');
-    expect([...allGames(shS!)].map((g) => g.id)).toEqual(ids);
+    expect([...allGames(shS!)].map((g) => g.id)).toEqual([...ids, local1.id, local2.id]);
+    const queue = await repositories.syncState().loadOutbox('grp');
+    expect(queue.map((e) => [e.change.entityId, e.change.expectedGameNumber])).toEqual([
+      [local1.id, 4],
+      [local2.id, 5],
+    ]);
+    expect(queue.find((e) => e.id === 'old')).toBeUndefined();
+
     const mine = await repositories.rawGameSheet().load('mine');
-    expect(mine).not.toBeNull();
     expect(mine?.groupId).toBeNull();
     expect([...allGames(mine!)]).toHaveLength(1);
     expect((await repositories.rawSheetGroup().load('grp'))?.name).toBe('Stammtisch');
-    expect(await repositories.syncState().loadOutbox('grp')).toEqual([]);
+  });
+
+  test('verbotene IDs: Spieler nicht im Plan, Gruppen-ID wird abgelehnt', async () => {
+    const { snap } = snapshot(1);
+    const evil = {
+      ...snap,
+      records: [...snap.records, rec('player', '__proto__', 1, { playerName: 'Boese' })],
+    };
+    expect(buildJoinPlan(evil, PLAYERS).players.map((p) => p.groupPlayerId)).toEqual([
+      'g1',
+      'g2',
+      'g3',
+      'g4',
+    ]);
+    await applyJoin(evil, LINK_ALL);
+    expect(await repositories.player().loadAll()).toHaveLength(4);
+
+    const badGroup = { ...snap, records: [rec('group', '__proto__', 1, groupToPayload(GROUP))] };
+    await expect(applyJoin(badGroup, {})).rejects.toBeInstanceOf(JoinSnapshotError);
   });
 
   test('ohne Anzeigenamen wird nicht beigetreten', async () => {

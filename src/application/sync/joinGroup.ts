@@ -1,12 +1,20 @@
 import { repositories } from '@/application/stores/repositories';
-import { applyRemote, type LocalView } from '@/application/sync/applyRemote';
+import {
+  applyRemote,
+  FORBIDDEN_IDS,
+  type LocalView,
+  type Notice,
+} from '@/application/sync/applyRemote';
+import type { SheetOp } from '@/application/sync/captureChanges';
+import { opsToEntries } from '@/application/sync/outbox';
 import { withGroupLock } from '@/application/sync/groupLock';
 import { emitSheetsChanged } from '@/application/sync/sheetEvents';
 import { useSyncStore } from '@/application/sync/syncStore';
 import type { SyncApi } from '@/data/sync/syncApi';
 import type { ChangeRecord } from '@/data/sync/syncApiTypes';
-import type { PlayerLink, SharedGroupState } from '@/data/sync/syncState';
-import type { GameSheet } from '@/domain/models/gameSheet';
+import type { OutboxEntry, PlayerLink, SharedGroupState } from '@/data/sync/syncState';
+import type { Game } from '@/domain/models/game';
+import { allGames, type GameSheet } from '@/domain/models/gameSheet';
 import { GroupType } from '@/domain/models/groupType';
 import { createPlayer, type Player } from '@/domain/models/player';
 import type { SheetGroup } from '@/domain/models/sheetGroup';
@@ -39,6 +47,21 @@ export class JoinSnapshotError extends Error {
   }
 }
 
+/** Beitritt kollidiert mit lokalem Bestand: Gruppe schon geteilt (anderer Schluessel) oder lokale ID belegt. */
+export class JoinConflictError extends Error {
+  readonly reason: 'alreadyShared' | 'localGroupIdClash';
+
+  constructor(reason: 'alreadyShared' | 'localGroupIdClash') {
+    super(
+      reason === 'alreadyShared'
+        ? 'Diese Gruppe ist hier schon mit einem anderen Schluessel geteilt'
+        : 'Eine lokale Gruppe mit dieser ID existiert schon, ohne geteilt zu sein',
+    );
+    this.name = 'JoinConflictError';
+    this.reason = reason;
+  }
+}
+
 export interface JoinSnapshot {
   key: string;
   seq: number;
@@ -64,7 +87,7 @@ export interface JoinPlan {
 }
 
 const KEY_RE = /^[0-9a-f]{32}$/i;
-const KEY_IN_TEXT_RE = /(?:\/g\/|#join=)([0-9a-f]{32})(?![0-9a-f])/i;
+const KEY_IN_TEXT_RE = /(?:\/g\/|#join=)([0-9a-f]{32})(?![0-9a-z])/i;
 
 function nameKey(name: string): string {
   return name.trim().toLocaleLowerCase();
@@ -110,7 +133,7 @@ function str(payload: unknown, key: string): string | null {
 /** Lebende Gruppen-Spieler mit ihrem Namen (zusammengefuehrte/geloeschte entfallen). */
 function livePlayers(snapshot: JoinSnapshot): { id: string; name: string }[] {
   return latest(snapshot.records, 'player')
-    .filter((r) => !r.deleted)
+    .filter((r) => !r.deleted && !FORBIDDEN_IDS.has(r.entityId))
     .map((r) => ({ id: r.entityId, name: (str(r.payload, 'playerName') ?? '').trim() }));
 }
 
@@ -163,33 +186,74 @@ export function validateJoinDecisions(
   return blocked;
 }
 
+/** Ergebnis eines Beitritts. */
+export interface JoinResult {
+  groupId: string;
+  /** Hinweise aus der Uebernahme (auch in `syncStore.byGroup[groupId].notices`). */
+  notices: Notice[];
+  /** `true`: mit demselben Schluessel schon beigetreten, nichts wurde umgebaut. */
+  alreadyJoined: boolean;
+}
+
 /**
- * Tritt einer Gruppe bei (Ruling 21): bestaetigte Verknuepfungen -> `applyRemote` mit dem ganzen
+ * Tritt einer Gruppe bei (Ruling 21/22): bestaetigte Verknuepfungen -> `applyRemote` mit dem ganzen
  * Server-Stand -> Speichern ueber die inneren Repositories im Gruppen-Lock. Andere lokale Gruppen
- * und Boegen bleiben unberuehrt. Existiert die Gruppen-ID lokal schon, ersetzt der Server-Stand
- * ihren Stand; lokale Boegen, die nicht auf dem Server sind, werden nur abgekoppelt. Danach
- * startet ein normaler Abgleich. Liefert die Gruppen-ID.
+ * und Boegen bleiben unberuehrt. Schon geteilte Gruppen-ID: gleicher Schluessel -> nur Abgleich,
+ * anderer -> JoinConflictError; lokale Gruppe ohne Sync-Zustand -> JoinConflictError. Nach
+ * abgekoppelter Gruppe (`unshared`) ist ein Beitritt erlaubt: adminToken bleibt, lokale Spiele, die
+ * dem Server fehlen, werden als neue Spiele in den Ausgang gelegt, lokale Boegen ohne Server-Stand
+ * nur abgekoppelt. Danach startet ein normaler Abgleich.
  */
-export async function applyJoin(snapshot: JoinSnapshot, decisions: JoinDecisions): Promise<string> {
+export async function applyJoin(
+  snapshot: JoinSnapshot,
+  decisions: JoinDecisions,
+): Promise<JoinResult> {
   const groupRec = latest(snapshot.records, 'group').find((r) => !r.deleted);
   if (groupRec === undefined) throw new JoinSnapshotError('Der Server-Stand enthaelt keine Gruppe');
   const groupId = groupRec.entityId;
+  if (FORBIDDEN_IDS.has(groupId)) throw new JoinSnapshotError(`verbotene Gruppen-ID ${groupId}`);
 
   const name = (await repositories.settings().load()).displayName;
   if (name === null || name.trim() === '') throw new NoDisplayNameError();
 
-  const changed = await withGroupLock(groupId, () => joinLocked(snapshot, decisions, groupRec));
-  emitSheetsChanged(changed);
+  const res = await withGroupLock(groupId, () =>
+    joinLocked(snapshot, decisions, groupRec, name.trim()),
+  );
+  emitSheetsChanged(res.changed);
+  if (res.notices.length > 0) {
+    useSyncStore.setState((s) => {
+      const cur = s.byGroup[groupId] ?? {
+        status: 'idle' as const,
+        lastSyncAt: null,
+        decisions: [],
+        question: null,
+        notices: [],
+      };
+      return {
+        byGroup: { ...s.byGroup, [groupId]: { ...cur, notices: [...cur.notices, ...res.notices] } },
+      };
+    });
+  }
   void useSyncStore.getState().syncNow(groupId);
-  return groupId;
+  return { groupId, notices: res.notices, alreadyJoined: res.alreadyJoined };
 }
 
 async function joinLocked(
   snapshot: JoinSnapshot,
   decisions: JoinDecisions,
   groupRec: ChangeRecord,
-): Promise<string[]> {
+  deviceName: string,
+): Promise<{ changed: string[]; notices: Notice[]; alreadyJoined: boolean }> {
   const groupId = groupRec.entityId;
+  const sync = repositories.syncState();
+  const old = await sync.loadGroup(groupId);
+  if (old !== null && old.status !== 'unshared') {
+    if (old.groupKey === snapshot.key) return { changed: [], notices: [], alreadyJoined: true };
+    throw new JoinConflictError('alreadyShared');
+  }
+  const existingGroup = await repositories.rawSheetGroup().load(groupId);
+  if (old === null && existingGroup !== null) throw new JoinConflictError('localGroupIdClash');
+
   const localPlayers = await repositories.player().loadAll();
 
   const live = livePlayers(snapshot);
@@ -221,15 +285,15 @@ async function joinLocked(
   }
   // Zusammengefuehrte Gruppen-Spieler bleiben als Alias auf den behaltenen lesbar (spaete Spiele).
   for (const r of latest(snapshot.records, 'player')) {
-    const keptId = r.deleted ? str(r.payload, 'mergedInto') : null;
-    const kept = keptId === null ? undefined : links[keptId];
-    if (keptId !== null && kept !== undefined && !Object.hasOwn(links, r.entityId)) {
-      links[r.entityId] = { ...kept, aliasOf: keptId };
+    if (!r.deleted || FORBIDDEN_IDS.has(r.entityId)) continue;
+    const keptId = str(r.payload, 'mergedInto');
+    if (keptId === null || !Object.hasOwn(links, keptId) || Object.hasOwn(links, r.entityId)) {
+      continue;
     }
+    links[r.entityId] = { ...links[keptId]!, aliasOf: keptId };
   }
 
   const allSheets = await repositories.rawGameSheet().loadAll();
-  const existingGroup = await repositories.rawSheetGroup().load(groupId);
   const createdAt = new Date(groupRec.at);
   const baseGroup: SheetGroup = existingGroup ?? {
     id: groupId,
@@ -243,7 +307,7 @@ async function joinLocked(
   const state: SharedGroupState = {
     groupId,
     groupKey: snapshot.key,
-    adminToken: null,
+    adminToken: old?.adminToken ?? null,
     lastSeq: 0,
     status: 'shared',
     versions: {},
@@ -254,13 +318,47 @@ async function joinLocked(
     pendingKey: null,
     serverCreated: true,
   };
+  // Lokale Spiele der Gruppe, die der Server nicht kennt, bleiben erhalten (Ruling 22 d).
+  const pendingGames = new Map<string, readonly Game[]>();
+  for (const s of allSheets) {
+    if (s.groupId === groupId) pendingGames.set(s.id, [...allGames(s)]);
+  }
   const view: LocalView = {
     sheets: new Map<string, GameSheet>(allSheets.map((s) => [s.id, s])),
     players: [...localPlayers, ...created],
-    pendingGames: new Map(),
+    pendingGames,
     group: baseGroup,
   };
   const r = applyRemote(state, snapshot.records, view);
+
+  // Lokale Spiele, die nach dem Uebernehmen nicht in der Server-Reihenfolge stehen: neu einreihen.
+  const ops: SheetOp[] = [];
+  const counts = new Map<string, number>();
+  for (const s of r.sheetsToSave) {
+    const order = new Set(Object.hasOwn(r.state.gameOrder, s.id) ? r.state.gameOrder[s.id] : []);
+    counts.set(s.id, order.size);
+    for (const g of allGames(s)) {
+      if (!order.has(g.id)) ops.push({ kind: 'gameAdd', sheetId: s.id, game: g });
+    }
+  }
+  const toGroup = new Map<string, string>();
+  for (const [gid, l] of Object.entries(r.state.playerLinks)) {
+    if (l.aliasOf === undefined) toGroup.set(l.localPlayerId, gid);
+  }
+  const entries: OutboxEntry[] =
+    ops.length === 0
+      ? []
+      : opsToEntries(r.state, ops, {
+          deviceName,
+          nextSeqNo: 1,
+          localGameCount: (sheetId) => {
+            const n = (counts.get(sheetId) ?? 0) + 1;
+            counts.set(sheetId, n);
+            return n;
+          },
+          toGroup,
+          pending: [],
+        });
 
   // Erneuter Beitritt: lokale Boegen dieser Gruppe, die der Server nicht kennt, nur abkoppeln.
   const onServer = new Set(
@@ -276,14 +374,20 @@ async function joinLocked(
   for (const s of detach) await repositories.rawGameSheet().save({ ...s, groupId: null });
   await repositories.rawSheetGroup().save(r.group ?? baseGroup);
 
-  const sync = repositories.syncState();
-  // Ein frueherer Stand dieser Gruppe (erneuter Beitritt) hat keinen gueltigen Ausgang mehr.
-  for (const e of await sync.loadOutbox(groupId)) await sync.deleteOutboxEntry(e.id);
+  // Erst der neue Ausgang, dann der alte weg: dessen Spiele sind oben neu eingereiht.
+  const oldOutbox = await sync.loadOutbox(groupId);
+  for (const e of entries) await sync.saveOutboxEntry(e);
+  for (const e of oldOutbox) await sync.deleteOutboxEntry(e.id);
   await sync.saveGroup({
     ...r.state,
+    uploadComplete: entries.length === 0,
     // Bei offener Frage reicht lastSeq nur bis vor den fragenden Eintrag (pausedRecords).
     lastSeq: r.question === null ? Math.max(r.state.lastSeq, snapshot.seq) : r.state.lastSeq,
   });
 
-  return [...r.sheetsToSave.map((s) => s.id), ...r.sheetsToDelete, ...detach.map((s) => s.id)];
+  return {
+    changed: [...r.sheetsToSave.map((s) => s.id), ...r.sheetsToDelete, ...detach.map((s) => s.id)],
+    notices: r.notices,
+    alreadyJoined: false,
+  };
 }

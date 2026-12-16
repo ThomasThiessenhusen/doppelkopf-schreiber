@@ -63,7 +63,7 @@ export interface RemoteResult {
 }
 
 /** Schluessel, die als Dictionary-Schluessel nie akzeptiert werden. */
-const FORBIDDEN_IDS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+export const FORBIDDEN_IDS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 function nameKey(name: string): string {
   return name.trim().toLocaleLowerCase();
