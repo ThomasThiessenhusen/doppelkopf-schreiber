@@ -1,7 +1,12 @@
 import { diffSheet, type SheetOp } from '@/application/sync/captureChanges';
 import { withGroupLock } from '@/application/sync/groupLock';
 import { opsToEntries } from '@/application/sync/outbox';
-import { groupToPayload, playerToPayload, UnknownPlayerError } from '@/application/sync/payloads';
+import {
+  groupToPayload,
+  playerToPayload,
+  sheetWithGames,
+  UnknownPlayerError,
+} from '@/application/sync/payloads';
 import { newId } from '@/core/id';
 import type { GameSheetRepository } from '@/data/repositories/gameSheetRepository';
 import type { PlayerRepository } from '@/data/repositories/playerRepository';
@@ -9,7 +14,7 @@ import type { SheetGroupRepository } from '@/data/repositories/sheetGroupReposit
 import type { ChangeInput } from '@/data/sync/syncApiTypes';
 import type { OutboxEntry, SharedGroupState } from '@/data/sync/syncState';
 import type { SyncStateRepository } from '@/data/sync/syncStateRepository';
-import { allGames, type GameSheet } from '@/domain/models/gameSheet';
+import { allGames, gameSheetToJson, type GameSheet } from '@/domain/models/gameSheet';
 import type { Player } from '@/domain/models/player';
 
 export interface CaptureDeps {
@@ -24,12 +29,27 @@ export interface CaptureDeps {
 
 /** Server-Limit: Spiele je Bogen. */
 export const MAX_GAMES_PER_SHEET = 100;
+/** Server-Limit: Boegen je Gruppe. */
+export const MAX_SHEETS_PER_GROUP = 50;
 
-/** Ein weiteres Spiel wuerde das Server-Limit des geteilten Bogens ueberschreiten. */
+/** Die Aenderung wuerde ein Server-Limit ueberschreiten (100 Spiele je Bogen, 50 Boegen je Gruppe). */
 export class SyncLimitError extends Error {
   constructor() {
-    super(`Ein geteilter Bogen hat hoechstens ${MAX_GAMES_PER_SHEET} Spiele`);
+    super(
+      `Server-Limit: hoechstens ${MAX_GAMES_PER_SHEET} Spiele je Bogen und ${MAX_SHEETS_PER_GROUP} Boegen je Gruppe`,
+    );
     this.name = 'SyncLimitError';
+  }
+}
+
+/**
+ * Ein einfaches `save` wuerde in einer geteilten Gruppe Spiele entfernen, die inzwischen gespeichert
+ * sind (veralteter Stand); Bearbeitungen laufen ueber `saveEdit`.
+ */
+export class StaleSheetError extends Error {
+  constructor() {
+    super('Veralteter Bogen: Spiele der geteilten Gruppe wuerden entfernt');
+    this.name = 'StaleSheetError';
   }
 }
 
@@ -57,11 +77,11 @@ function nameKey(name: string): string {
   return name.trim().toLocaleLowerCase();
 }
 
-/** Lokale -> Gruppen-Spieler-ID; bei mehreren Verknuepfungen (Alias) gilt die zuletzt angelegte. */
+/** Lokale -> Gruppen-Spieler-ID; Alias-Verknuepfungen (Ruling 16 c) werden nie gesendet. */
 function toGroupMap(state: SharedGroupState): Map<string, string> {
   const map = new Map<string, string>();
   for (const [groupPlayerId, link] of Object.entries(state.playerLinks)) {
-    map.set(link.localPlayerId, groupPlayerId);
+    if (link.aliasOf === undefined) map.set(link.localPlayerId, groupPlayerId);
   }
   return map;
 }
@@ -129,7 +149,8 @@ function linkPlayer(
   localPlayer: Player,
 ): { state: SharedGroupState; entry: OutboxEntry; groupPlayerId: string } {
   const key = nameKey(localPlayer.playerName);
-  if (Object.values(state.playerLinks).some((l) => nameKey(l.groupName) === key)) {
+  const names = Object.values(state.playerLinks).filter((l) => l.aliasOf === undefined);
+  if (names.some((l) => nameKey(l.groupName) === key)) {
     throw new NameTakenError(localPlayer.playerName);
   }
   const groupPlayerId = newId();
@@ -256,6 +277,43 @@ async function commit(
   }
 }
 
+/** Aenderungsunabhaengiger Vergleichsschluessel eines Bogens (ohne Verwaltungsfelder). */
+function sheetKey(sheet: GameSheet): string {
+  const { updatedAt: _updatedAt, dirty: _dirty, ...rest } = gameSheetToJson(sheet);
+  return JSON.stringify(rest);
+}
+
+/**
+ * Wendet die Bearbeitung `base` -> `edited` auf den gespeicherten Stand an (Ruling 16 a): nur die
+ * eigene Aenderung zaehlt; inzwischen empfangene Spiele bleiben, neue Spiele kommen ans Ende.
+ */
+export function rebaseEdit(stored: GameSheet, base: GameSheet, edited: GameSheet): GameSheet {
+  if (sheetKey(stored) === sheetKey(base)) return edited;
+  const ops = diffSheet(base, edited);
+  const head = ops.some((o) => o.kind === 'sheetUpsert')
+    ? edited
+    : { ...stored, updatedAt: edited.updatedAt, dirty: edited.dirty };
+  const games = [...allGames(stored)];
+  for (const op of ops) {
+    if (op.kind === 'gameDelete') {
+      const i = games.findIndex((g) => g.id === op.gameId);
+      if (i >= 0) games.splice(i, 1);
+    } else if (op.kind === 'gameUpdate') {
+      const i = games.findIndex((g) => g.id === op.game.id);
+      if (i >= 0) games[i] = op.game;
+    } else if (op.kind === 'gameAdd' && !games.some((g) => g.id === op.game.id)) {
+      games.push(op.game);
+    }
+  }
+  return sheetWithGames(head, games);
+}
+
+/** true, wenn `after` Spiele von `before` nicht mehr enthaelt. */
+function dropsGames(before: GameSheet, after: GameSheet): boolean {
+  const ids = new Set([...allGames(after)].map((g) => g.id));
+  return [...allGames(before)].some((g) => !ids.has(g.id));
+}
+
 /**
  * Erfasst lokale Aenderungen an Boegen geteilter Gruppen als Ausgangseintraege. Nur fuer App-Code:
  * der Abgleich schreibt ueber das innere Repository (sonst wuerde Empfangenes erneut gesendet).
@@ -264,26 +322,51 @@ export function wrapGameSheetRepository(
   inner: GameSheetRepository,
   deps: CaptureDeps,
 ): GameSheetRepository {
+  /** Bildet den zu speichernden Stand aus dem gespeicherten (`shared` = Gruppe geteilt). */
+  type Build = (before: GameSheet | null, shared: boolean) => GameSheet | null;
+
+  /** Prueft die Server-Grenzen fuer einen Bogen in der geteilten Gruppe `groupId`. */
+  async function checkLimits(
+    after: GameSheet,
+    before: GameSheet | null,
+    groupId: string,
+  ): Promise<void> {
+    if (gameCount(after) > MAX_GAMES_PER_SHEET) throw new SyncLimitError();
+    if (before === null || before.groupId !== groupId) {
+      const others = (await inner.loadAll()).filter(
+        (s) => s.groupId === groupId && s.id !== after.id,
+      );
+      if (others.length + 1 > MAX_SHEETS_PER_GROUP) throw new SyncLimitError();
+    }
+  }
+
   /** Ein Durchgang; `null` = Bogen wurde zwischenzeitlich in eine andere Gruppe verschoben. */
   async function attempt(
     sheetId: string,
-    after: GameSheet | null,
-    write: () => Promise<void>,
-  ): Promise<string[] | null> {
+    newGroup: string | null,
+    build: Build,
+    strict: boolean,
+    write: (after: GameSheet | null) => Promise<void>,
+  ): Promise<{ queued: string[]; saved: GameSheet | null } | null> {
     const prior = await inner.load(sheetId);
     const priorGroup = prior?.groupId ?? null;
-    const newGroup = after?.groupId ?? null;
     const groups = [priorGroup, newGroup].filter((g): g is string => g !== null);
     const states = await Promise.all(groups.map((g) => sharedState(deps, g)));
     if (states.every((s) => s === null)) {
-      await write();
-      return [];
+      const after = build(prior, false);
+      await write(after);
+      return { queued: [], saved: after };
     }
     // Ruling 15 (c): Erfassung im Gruppen-Lock, damit kein Durchgang dazwischen schreibt.
     return withGroupLocks(groups, async () => {
       const before = await inner.load(sheetId);
       const oldGroup = before?.groupId ?? null;
       if (oldGroup !== priorGroup) return null;
+      const after = build(before, true);
+      // Ruling 16 (a): ein einfaches save darf in geteilten Gruppen keine Spiele entfernen.
+      if (strict && before !== null && after !== null && dropsGames(before, after)) {
+        throw new StaleSheetError();
+      }
       const oldState = await sharedState(deps, oldGroup);
       const newState = await sharedState(deps, newGroup);
       const captures: Capture[] = [];
@@ -292,34 +375,59 @@ export function wrapGameSheetRepository(
         captures.push(await captureOps(oldState, [{ kind: 'sheetDelete', sheetId }], 0, deps));
       }
       if (newState !== null && after !== null) {
+        await checkLimits(after, before, newState.groupId);
         // Hinein verschoben (oder neu): Bogen und alle Spiele; sonst nur der Unterschied.
         const ops = diffSheet(oldGroup === newGroup ? before : null, after);
         if (ops.length > 0) captures.push(await captureOps(newState, ops, gameCount(after), deps));
       }
       // Ruling 4: Uebersetzung (Fehler!) vor dem lokalen Speichern.
-      await commit(deps, captures, write);
-      return captures.map((c) => c.state.groupId);
+      await commit(deps, captures, () => write(after));
+      return { queued: captures.map((c) => c.state.groupId), saved: after };
     });
   }
 
   async function capture(
     sheetId: string,
-    after: GameSheet | null,
-    write: () => Promise<void>,
-  ): Promise<void> {
+    newGroup: string | null,
+    build: Build,
+    strict: boolean,
+    write: (after: GameSheet | null) => Promise<void>,
+  ): Promise<GameSheet | null> {
     for (;;) {
-      const queued = await attempt(sheetId, after, write);
-      if (queued === null) continue;
-      for (const g of queued) deps.onQueued(g);
-      return;
+      const outcome = await attempt(sheetId, newGroup, build, strict, write);
+      if (outcome === null) continue;
+      for (const g of outcome.queued) deps.onQueued(g);
+      return outcome.saved;
     }
   }
+
+  const saveSheet = (after: GameSheet | null): Promise<void> => inner.save(after!);
 
   return {
     loadAll: () => inner.loadAll(),
     load: (id) => inner.load(id),
-    save: (sheet) => capture(sheet.id, sheet, () => inner.save(sheet)),
-    delete: (id) => capture(id, null, () => inner.delete(id)),
+    async save(sheet) {
+      await capture(sheet.id, sheet.groupId, () => sheet, true, saveSheet);
+    },
+    async saveEdit(base, edited) {
+      const saved = await capture(
+        edited.id,
+        edited.groupId,
+        (before, shared) => (shared && before !== null ? rebaseEdit(before, base, edited) : edited),
+        false,
+        saveSheet,
+      );
+      return saved!;
+    },
+    async delete(id) {
+      await capture(
+        id,
+        null,
+        () => null,
+        false,
+        () => inner.delete(id),
+      );
+    },
   };
 }
 

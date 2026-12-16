@@ -10,13 +10,14 @@ import {
 } from '@/application/sync/outbox';
 import { withGroupLock } from '@/application/sync/groupLock';
 import { sheetWithGames } from '@/application/sync/payloads';
+import { emitSheetsChanged, subscribeSheetsChanged } from '@/application/sync/sheetEvents';
 import { runSync, type RunResult } from '@/application/sync/syncRunner';
 import { createSyncApi, type SyncApi } from '@/data/sync/syncApi';
 import type { OutboxEntry } from '@/data/sync/syncState';
 import { allGames } from '@/domain/models/gameSheet';
 import { createPlayer } from '@/domain/models/player';
 
-export { withGroupLock };
+export { subscribeSheetsChanged, withGroupLock };
 
 export type GroupSyncView = {
   status: 'idle' | 'syncing' | 'offline' | 'unshared';
@@ -180,6 +181,7 @@ async function removeLocalGame(sheetId: string, gameId: string): Promise<void> {
   if (sheet === null) return;
   const games = [...allGames(sheet)].filter((g) => g.id !== gameId);
   await repositories.rawGameSheet().save(sheetWithGames(sheet, games));
+  emitSheetsChanged([sheetId]);
 }
 
 export const useSyncStore = create<SyncStoreState>((set, get) => {
@@ -210,6 +212,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
     }
     switch (result.kind) {
       case 'ok': {
+        emitSheetsChanged(result.changedSheetIds);
         const prev = get().byGroup[groupId] ?? EMPTY;
         patch(groupId, {
           status: 'idle',
@@ -357,10 +360,15 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
           if (answer.mergeTo !== question.localA && answer.mergeTo !== question.localB) {
             throw new Error('Ziel muss einer der beiden verknuepften Spieler sein');
           }
-          // Beide Gruppen-IDs zeigen danach auf den gewaehlten lokalen Spieler.
+          // Beide Gruppen-IDs zeigen danach auf den gewaehlten lokalen Spieler; die entfernte
+          // ist nur noch Alias (wird nie gesendet, Ruling 16 c).
           for (const id of [question.keptGroupId, question.droppedGroupId]) {
             const l = links[id];
             if (l !== undefined) links[id] = { ...l, localPlayerId: answer.mergeTo };
+          }
+          const dropped = links[question.droppedGroupId];
+          if (dropped !== undefined) {
+            links[question.droppedGroupId] = { ...dropped, aliasOf: question.keptGroupId };
           }
         } else {
           throw new Error('Antwort passt nicht zur Frage');

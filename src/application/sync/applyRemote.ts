@@ -242,7 +242,7 @@ export function applyRemote(
       assertSafeId(keptId);
       const dropped = links[rec.entityId]!;
       if (!has(links, keptId)) {
-        links[keptId] = dropped;
+        links[keptId] = { localPlayerId: dropped.localPlayerId, groupName: dropped.groupName };
       } else if (links[keptId]!.localPlayerId !== dropped.localPlayerId) {
         return {
           kind: 'mergedGroupPlayers',
@@ -253,6 +253,7 @@ export function applyRemote(
         };
       }
       // Die entfernte ID bleibt als Alias auf denselben lokalen Spieler (spaete Spiele mit alter ID).
+      links[rec.entityId] = { ...dropped, aliasOf: keptId };
       return null;
     }
     const raw = payloadString(rec.payload, 'playerName');

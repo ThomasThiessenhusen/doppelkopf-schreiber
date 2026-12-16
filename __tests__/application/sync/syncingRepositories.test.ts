@@ -1,3 +1,5 @@
+import { applyImportPlan } from '@/application/import/importApply';
+import type { ImportPlan } from '@/application/import/importDiff';
 import { repositories, setSyncQueuedListener } from '@/application/stores/repositories';
 import { useSheetGroupListStore } from '@/application/stores/sheetGroupListStore';
 import { useSheetStore } from '@/application/stores/sheetStore';
@@ -6,13 +8,22 @@ import {
   canAddGame,
   ensureGroupPlayer,
   NameTakenError,
+  StaleSheetError,
   SyncLimitError,
 } from '@/application/sync/syncingRepositories';
-import { setSyncApiForTest } from '@/application/sync/syncStore';
+import { setSyncApiForTest, useSyncStore } from '@/application/sync/syncStore';
 import { allGames } from '@/domain/models/gameSheet';
 import { GroupType } from '@/domain/models/groupType';
 import type { SheetGroup } from '@/domain/models/sheetGroup';
-import { baseState, fakeApi, mkGame, setupRepos, sheetWith } from './_syncFixtures';
+import {
+  baseState,
+  fakeApi,
+  gameRec,
+  mkGame,
+  resetSeq,
+  setupRepos,
+  sheetWith,
+} from './_syncFixtures';
 
 let queued: jest.Mock<void, [string]>;
 
@@ -230,5 +241,153 @@ describe('Erfassung an der Repository-Grenze', () => {
     await expect(repositories.gameSheet().save(big)).rejects.toBeInstanceOf(PayloadTooLargeError);
     expect(await outbox()).toHaveLength(0);
     expect((await repositories.gameSheet().load('sh1'))?.title).not.toBe(big.title);
+  });
+});
+
+describe('Drei-Wege-Speichern, Alias, Grenzen, Backup (Ruling 16)', () => {
+  test('veralteter Store-Bogen loescht keine fremden Spiele', async () => {
+    const mine = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([mine]));
+    await useSheetStore.getState().load('sh1');
+    // Ein Durchgang hat inzwischen ein fremdes Spiel gespeichert (inneres Repository).
+    const remote = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([mine, remote]));
+    const added = mkGame();
+    await useSheetStore.getState().addGame(added);
+
+    const out = await outbox();
+    expect(out.some((e) => e.change.deleted)).toBe(false);
+    expect(out.map((e) => e.change.entityId)).toEqual([added.id]);
+    const stored = await repositories.gameSheet().load('sh1');
+    expect([...allGames(stored!)].map((g) => g.id)).toEqual([mine.id, remote.id, added.id]);
+    const shown = useSheetStore.getState().state;
+    expect(shown.status === 'data' && [...allGames(shown.value)].length).toBe(3);
+  });
+
+  test('saveEdit wendet nur die eigene Aenderung an', async () => {
+    const g1 = mkGame();
+    const remote = mkGame();
+    const base = sheetWith([g1]);
+    await repositories.rawGameSheet().save(sheetWith([g1, remote]));
+    const edited = {
+      ...base,
+      title: 'Neu',
+      rounds: [{ index: 0, games: [{ ...g1, note: 'geaendert' }] }],
+    };
+    const result = await repositories.gameSheet().saveEdit(base, edited);
+
+    expect(result.title).toBe('Neu');
+    expect([...allGames(result)].map((g) => [g.id, g.note])).toEqual([
+      [g1.id, 'geaendert'],
+      [remote.id, null],
+    ]);
+    expect(await repositories.gameSheet().load('sh1')).toEqual(result);
+    const out = await outbox();
+    expect(out.map((e) => [e.change.kind, e.change.entityId, e.change.deleted])).toEqual([
+      ['sheet', 'sh1', false],
+      ['game', g1.id, false],
+    ]);
+  });
+
+  test('save eines geteilten Bogens mit fehlenden Spielen -> StaleSheetError', async () => {
+    const g1 = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([g1, mkGame()]));
+    await expect(repositories.gameSheet().save(sheetWith([g1]))).rejects.toBeInstanceOf(
+      StaleSheetError,
+    );
+    expect(await outbox()).toHaveLength(0);
+    expect([...allGames((await repositories.gameSheet().load('sh1'))!)]).toHaveLength(2);
+  });
+
+  test('offener Bogen wird nach Sync-Durchgang neu geladen', async () => {
+    const mine = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([mine]));
+    await repositories.syncState().saveGroup(baseState({ gameOrder: { sh1: [mine.id] } }));
+    await useSheetStore.getState().load('sh1');
+    const remote = mkGame();
+    const api = fakeApi();
+    resetSeq();
+    api.pullAll.mockResolvedValueOnce({ seq: 1, changes: [gameRec(remote)] });
+    setSyncApiForTest(api);
+
+    await useSyncStore.getState().syncNow('grp');
+    // Das Neuladen laeuft asynchron nach dem Durchgang.
+    await new Promise((r) => setImmediate(r));
+
+    const shown = useSheetStore.getState().state;
+    expect(shown.status).toBe('data');
+    expect(shown.status === 'data' && [...allGames(shown.value)].map((g) => g.id)).toEqual([
+      mine.id,
+      remote.id,
+    ]);
+  });
+
+  test('Alias-Verknuepfung wird nicht gesendet', async () => {
+    const links = {
+      ...baseState().playerLinks,
+      g9: { localPlayerId: 'l1', groupName: 'Spieler 1', aliasOf: 'g1' },
+    };
+    await repositories.syncState().saveGroup(baseState({ playerLinks: links }));
+    await repositories.rawGameSheet().save(sheetWith([]));
+    await useSheetStore.getState().load('sh1');
+    await useSheetStore.getState().addGame(mkGame());
+
+    const out = await outbox();
+    expect(out.map((e) => e.change.kind)).toEqual(['game']);
+    expect((out[0]!.change.payload as { rePlayerIds: string[] }).rePlayerIds).toEqual(['g1', 'g2']);
+  });
+
+  test('fehlgeschlagene Erfassung setzt den Store zurueck', async () => {
+    await repositories.rawGameSheet().save(sheetWith([]));
+    await useSheetStore.getState().load('sh1');
+    await expect(useSheetStore.getState().renameSheet('x'.repeat(20000))).rejects.toBeInstanceOf(
+      PayloadTooLargeError,
+    );
+    const shown = useSheetStore.getState().state;
+    expect(shown.status === 'data' && shown.value.title).toBeNull();
+    expect(await outbox()).toHaveLength(0);
+  });
+
+  test('Bogen mit 101 Spielen in geteilte Gruppe -> SyncLimitError', async () => {
+    const games = Array.from({ length: 101 }, () => mkGame());
+    await repositories.rawGameSheet().save({ ...sheetWith(games), groupId: null });
+    await useSheetStore.getState().load('sh1');
+    await expect(useSheetStore.getState().setGroup('grp')).rejects.toBeInstanceOf(SyncLimitError);
+    expect(await outbox()).toHaveLength(0);
+    expect((await repositories.gameSheet().load('sh1'))?.groupId).toBeNull();
+
+    // 51. Bogen in der geteilten Gruppe
+    for (let i = 0; i < 50; i++) await repositories.rawGameSheet().save(sheetWith([], `s${i}`));
+    await expect(
+      repositories.gameSheet().save({ ...sheetWith([], 'neu'), groupId: 'grp' }),
+    ).rejects.toBeInstanceOf(SyncLimitError);
+    expect(await repositories.gameSheet().load('neu')).toBeNull();
+  });
+
+  test('Backup-Ersetzen ueberspringt geteilte Boegen', async () => {
+    const g1 = mkGame();
+    const local = sheetWith([g1]);
+    await repositories.rawGameSheet().save(local);
+    const plan: ImportPlan = {
+      players: [],
+      groups: [],
+      sheets: [
+        {
+          imported: { ...sheetWith([]), title: 'Backup' },
+          localExisting: local,
+          possibleDuplicateOf: null,
+          suggested: { kind: 'replaceLocal' },
+        },
+      ],
+      settings: null,
+    };
+    const result = await applyImportPlan(plan);
+
+    expect(result.sharedSheetsSkipped).toBe(1);
+    expect(result.sheetsReplaced).toBe(0);
+    const stored = await repositories.gameSheet().load('sh1');
+    expect(stored?.title).toBeNull();
+    expect([...allGames(stored!)]).toHaveLength(1);
+    expect(await outbox()).toHaveLength(0);
   });
 });

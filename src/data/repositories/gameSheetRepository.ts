@@ -10,6 +10,11 @@ export interface GameSheetRepository {
   loadAll(): Promise<readonly GameSheet[]>;
   load(id: string): Promise<GameSheet | null>;
   save(sheet: GameSheet): Promise<void>;
+  /**
+   * Speichert eine Bearbeitung: `base` = Stand, auf dem `edited` beruht. Liefert den gespeicherten
+   * Stand (in geteilten Gruppen: die eigene Aenderung auf den aktuellen Stand angewendet).
+   */
+  saveEdit(base: GameSheet, edited: GameSheet): Promise<GameSheet>;
   delete(id: string): Promise<void>;
 }
 
@@ -44,6 +49,10 @@ export function createLocalGameSheetRepository(
     },
     async save(sheet) {
       await storage.write(COLLECTION, sheet.id, gameSheetToJson(sheet));
+    },
+    async saveEdit(_base, edited) {
+      await storage.write(COLLECTION, edited.id, gameSheetToJson(edited));
+      return edited;
     },
     async delete(id) {
       await storage.delete(COLLECTION, id);

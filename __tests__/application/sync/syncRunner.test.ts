@@ -35,7 +35,13 @@ describe('runSync', () => {
 
     const r = await runSync('grp', api);
 
-    expect(r).toEqual({ kind: 'ok', notices: [], question: null, decisions: [] });
+    expect(r).toEqual({
+      kind: 'ok',
+      notices: [],
+      question: null,
+      decisions: [],
+      changedSheetIds: [],
+    });
     expect(api.calls).toEqual(['push', 'pull']);
     expect(api.push.mock.calls[0]![1].map((c) => c.entityId)).toEqual([g.id]);
     expect(await outbox()).toEqual([]);

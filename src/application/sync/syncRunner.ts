@@ -14,7 +14,14 @@ import type { Game } from '@/domain/models/game';
 import { allGames, type GameSheet } from '@/domain/models/gameSheet';
 
 export type RunResult =
-  | { kind: 'ok'; notices: Notice[]; question: PlayerQuestion | null; decisions: OutboxEntry[] }
+  | {
+      kind: 'ok';
+      notices: Notice[];
+      question: PlayerQuestion | null;
+      decisions: OutboxEntry[];
+      /** Vom Durchgang gespeicherte oder geloeschte Boegen (Ruling 16 b). */
+      changedSheetIds: string[];
+    }
   | { kind: 'offline' }
   | { kind: 'retryAfter'; seconds: number }
   | { kind: 'unshared'; reason: 'not_found' | 'gone' };
@@ -46,18 +53,21 @@ export async function runSync(groupId: string, api: SyncApi): Promise<RunResult>
     state = pushed.state;
 
     const notices: Notice[] = [...pushed.notices];
+    const changed: string[] = [];
     if (state.pausedRecords.length > 0) {
       // Angehaltene Eintraege zuerst; bleibt die Frage offen, wird nicht weiter gelesen.
       const r = await applyAndSave(state, []);
       state = r.state;
       notices.push(...r.notices);
-      if (r.question !== null) return ok(groupId, notices, r.question);
+      changed.push(...changedSheets(r));
+      if (r.question !== null) return ok(groupId, notices, r.question, changed);
     }
 
     const pulled = await api.pullAll(state.groupKey, state.lastSeq);
     const r = await applyAndSave(state, pulled.changes);
     notices.push(...r.notices);
-    return ok(groupId, notices, r.question);
+    changed.push(...changedSheets(r));
+    return ok(groupId, notices, r.question, changed);
   } catch (e) {
     if (e instanceof SyncOfflineError) return { kind: 'offline' };
     if (!(e instanceof SyncHttpError)) throw e;
@@ -72,13 +82,24 @@ export async function runSync(groupId: string, api: SyncApi): Promise<RunResult>
   }
 }
 
+function changedSheets(r: RemoteResult): string[] {
+  return [...r.sheetsToSave.map((s) => s.id), ...r.sheetsToDelete];
+}
+
 async function ok(
   groupId: string,
   notices: Notice[],
   question: PlayerQuestion | null,
+  changed: string[],
 ): Promise<RunResult> {
   const outbox = await repositories.syncState().loadOutbox(groupId);
-  return { kind: 'ok', notices, question, decisions: outbox.filter((e) => e.decision !== null) };
+  return {
+    kind: 'ok',
+    notices,
+    question,
+    decisions: outbox.filter((e) => e.decision !== null),
+    changedSheetIds: [...new Set(changed)],
+  };
 }
 
 /**

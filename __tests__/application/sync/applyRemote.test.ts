@@ -255,7 +255,7 @@ describe('applyRemote', () => {
       view(null),
     );
     expect(r.question).toBeNull();
-    expect(r.state.playerLinks['g2']).toEqual({ localPlayerId: 'l1', groupName: 'B' });
+    expect(r.state.playerLinks['g2']).toEqual({ localPlayerId: 'l1', groupName: 'B', aliasOf: 'g1' });
     expect(r.state.playerLinks['g1']).toEqual({ localPlayerId: 'l1', groupName: 'A' });
   });
 

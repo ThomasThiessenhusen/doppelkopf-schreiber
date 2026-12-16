@@ -17,6 +17,8 @@ export interface ImportResult {
   readonly sheetsReplaced: number;
   readonly sheetsCopied: number;
   readonly sheetsSkipped: number;
+  /** "Ersetzen" fuer Boegen geteilter Gruppen uebersprungen (Server-Stand gilt, Ruling 16 f). */
+  readonly sharedSheetsSkipped: number;
   readonly settingsReplaced: boolean;
 }
 
@@ -47,6 +49,7 @@ export async function applyImportPlan(
     sheetsReplaced: 0,
     sheetsCopied: 0,
     sheetsSkipped: 0,
+    sharedSheetsSkipped: 0,
     settingsReplaced: false,
   };
 
@@ -138,6 +141,10 @@ export async function applyImportPlan(
       }));
     const remappedGroupId =
       d.imported.groupId === null ? null : (groupRemap.get(d.imported.groupId) ?? null);
+    if (action.kind === 'replaceLocal' && (await inSharedGroup(d.imported.id))) {
+      counters.sharedSheetsSkipped += 1;
+      continue;
+    }
     switch (action.kind) {
       case 'addAsNew':
       case 'replaceLocal': {
@@ -169,6 +176,14 @@ export async function applyImportPlan(
   }
 
   return counters;
+}
+
+/** Liegt der lokale Bogen `sheetId` in einer geteilten Gruppe? */
+async function inSharedGroup(sheetId: string): Promise<boolean> {
+  const local = await repositories.gameSheet().load(sheetId);
+  if (local === null || local.groupId === null) return false;
+  const state = await repositories.syncState().loadGroup(local.groupId);
+  return state !== null && state.status === 'shared';
 }
 
 function copyGroupWithNewId(g: SheetGroup): SheetGroup {

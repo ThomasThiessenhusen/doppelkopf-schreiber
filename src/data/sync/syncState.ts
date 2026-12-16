@@ -7,6 +7,11 @@ export type EntityKey = `${SyncKind}:${string}`;
 export interface PlayerLink {
   localPlayerId: string;
   groupName: string;
+  /**
+   * Gesetzt bei einer im Server entfernten (zusammengefuehrten) ID: bleibende Gruppen-Spieler-ID.
+   * Aliase dienen nur dem Empfang alter Eintraege; gesendet wird immer die bleibende ID.
+   */
+  aliasOf?: string;
 }
 
 export type GroupSyncStatus = 'shared' | 'unshared';

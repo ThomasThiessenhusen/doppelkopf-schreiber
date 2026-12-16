@@ -19,6 +19,7 @@ import {
 } from '@/application/stores/asyncState';
 import { repositories } from '@/application/stores/repositories';
 import { useSheetListStore } from '@/application/stores/sheetListStore';
+import { subscribeSheetsChanged } from '@/application/sync/sheetEvents';
 import { canAddGame, SyncLimitError } from '@/application/sync/syncingRepositories';
 
 export interface SheetStoreState {
@@ -44,108 +45,138 @@ async function inSharedGroup(sheet: GameSheet): Promise<boolean> {
   return state !== null && state.status === 'shared';
 }
 
-async function persist(sheet: GameSheet): Promise<void> {
-  await repositories.gameSheet().save(sheet);
-  useSheetListStore.getState().upsertLocal(sheet);
+export const useSheetStore = create<SheetStoreState>((set, get) => {
+  /**
+   * Zeigt `next` sofort und speichert per saveEdit (Basis = bisher angezeigter Stand, Ruling 16 a);
+   * danach gilt der gespeicherte Stand. Scheitert das Speichern, kommt `prev` zurueck (Ruling 16 d).
+   */
+  async function commitEdit(prev: GameSheet, next: GameSheet): Promise<void> {
+    set({ state: asyncData(next) });
+    let saved: GameSheet;
+    try {
+      saved = await repositories.gameSheet().saveEdit(prev, next);
+    } catch (e) {
+      if (shows(next)) set({ state: asyncData(prev) });
+      throw e;
+    }
+    if (shows(next)) set({ state: asyncData(saved) });
+    useSheetListStore.getState().upsertLocal(saved);
+  }
+
+  function shows(sheet: GameSheet): boolean {
+    const cur = get().state;
+    return cur.status === 'data' && cur.value === sheet;
+  }
+
+  return {
+    state: asyncLoading,
+
+    async load(sheetId) {
+      set({ state: asyncLoading });
+      try {
+        const sheet = await repositories.gameSheet().load(sheetId);
+        if (sheet === null) {
+          set({ state: asyncError(new Error(`Spielbogen nicht gefunden: ${sheetId}`)) });
+        } else {
+          set({ state: asyncData(sheet) });
+        }
+      } catch (e) {
+        set({ state: asyncError(e) });
+      }
+    },
+
+    async addGame(game) {
+      const loaded = get().state;
+      if (loaded.status !== 'data') return;
+      if (
+        loaded.value.groupId !== null &&
+        !canAddGame(loaded.value, await inSharedGroup(loaded.value))
+      ) {
+        throw new SyncLimitError();
+      }
+      const cur = get().state;
+      if (cur.status !== 'data') return;
+      const next = sheetWithGame(cur.value, game);
+      await commitEdit(cur.value, next);
+    },
+
+    async updateGame(game) {
+      const cur = get().state;
+      if (cur.status !== 'data') return;
+      const next = replaceSheetGame(cur.value, game);
+      await commitEdit(cur.value, next);
+    },
+
+    async deleteGame(gameId) {
+      const cur = get().state;
+      if (cur.status !== 'data') return;
+      const next = removeSheetGame(cur.value, gameId);
+      await commitEdit(cur.value, next);
+    },
+
+    async renameSheet(title) {
+      const cur = get().state;
+      if (cur.status !== 'data') return;
+      const next = copyGameSheet(cur.value, { title });
+      await commitEdit(cur.value, next);
+    },
+
+    async setPlayedAt(playedAt) {
+      const cur = get().state;
+      if (cur.status !== 'data') return;
+      const next = copyGameSheet(cur.value, { playedAt });
+      await commitEdit(cur.value, next);
+    },
+
+    async setStackingModeOverride(mode) {
+      const cur = get().state;
+      if (cur.status !== 'data') return;
+      const next = copyGameSheet(cur.value, { stackingModeOverride: mode });
+      await commitEdit(cur.value, next);
+    },
+
+    async setSpecialPointsOverride(kinds) {
+      const cur = get().state;
+      if (cur.status !== 'data') return;
+      const next = copyGameSheet(cur.value, { specialPointsOverride: kinds });
+      await commitEdit(cur.value, next);
+    },
+
+    async setGroup(groupId) {
+      const cur = get().state;
+      if (cur.status !== 'data') return;
+      const next = copyGameSheet(cur.value, { groupId });
+      await commitEdit(cur.value, next);
+    },
+
+    async setSubstitutions(subs) {
+      const cur = get().state;
+      if (cur.status !== 'data') return;
+      if (!isValidSubstitutionList(cur.value.playerIds, subs)) {
+        throw new Error('Ungueltige Vertretungen fuer diesen Spielbogen.');
+      }
+      const next = copyGameSheet(cur.value, { substitutions: subs });
+      await commitEdit(cur.value, next);
+    },
+  };
+});
+
+/** Laedt den offenen Bogen neu, wenn ein Abgleich-Durchgang ihn geaendert hat (Ruling 16 b). */
+async function reloadIfOpen(sheetIds: readonly string[]): Promise<void> {
+  const cur = useSheetStore.getState().state;
+  if (cur.status !== 'data' || !sheetIds.includes(cur.value.id)) return;
+  const fresh = await repositories.gameSheet().load(cur.value.id);
+  const now = useSheetStore.getState().state;
+  // Laeuft inzwischen eine Bearbeitung, bringt deren saveEdit den neuen Stand.
+  if (now.status !== 'data' || now.value !== cur.value) return;
+  useSheetStore.setState({
+    state:
+      fresh === null
+        ? asyncError(new Error(`Spielbogen nicht gefunden: ${cur.value.id}`))
+        : asyncData(fresh),
+  });
 }
 
-export const useSheetStore = create<SheetStoreState>((set, get) => ({
-  state: asyncLoading,
-
-  async load(sheetId) {
-    set({ state: asyncLoading });
-    try {
-      const sheet = await repositories.gameSheet().load(sheetId);
-      if (sheet === null) {
-        set({ state: asyncError(new Error(`Spielbogen nicht gefunden: ${sheetId}`)) });
-      } else {
-        set({ state: asyncData(sheet) });
-      }
-    } catch (e) {
-      set({ state: asyncError(e) });
-    }
-  },
-
-  async addGame(game) {
-    const loaded = get().state;
-    if (loaded.status !== 'data') return;
-    if (
-      loaded.value.groupId !== null &&
-      !canAddGame(loaded.value, await inSharedGroup(loaded.value))
-    ) {
-      throw new SyncLimitError();
-    }
-    const cur = get().state;
-    if (cur.status !== 'data') return;
-    const next = sheetWithGame(cur.value, game);
-    set({ state: asyncData(next) });
-    await persist(next);
-  },
-
-  async updateGame(game) {
-    const cur = get().state;
-    if (cur.status !== 'data') return;
-    const next = replaceSheetGame(cur.value, game);
-    set({ state: asyncData(next) });
-    await persist(next);
-  },
-
-  async deleteGame(gameId) {
-    const cur = get().state;
-    if (cur.status !== 'data') return;
-    const next = removeSheetGame(cur.value, gameId);
-    set({ state: asyncData(next) });
-    await persist(next);
-  },
-
-  async renameSheet(title) {
-    const cur = get().state;
-    if (cur.status !== 'data') return;
-    const next = copyGameSheet(cur.value, { title });
-    set({ state: asyncData(next) });
-    await persist(next);
-  },
-
-  async setPlayedAt(playedAt) {
-    const cur = get().state;
-    if (cur.status !== 'data') return;
-    const next = copyGameSheet(cur.value, { playedAt });
-    set({ state: asyncData(next) });
-    await persist(next);
-  },
-
-  async setStackingModeOverride(mode) {
-    const cur = get().state;
-    if (cur.status !== 'data') return;
-    const next = copyGameSheet(cur.value, { stackingModeOverride: mode });
-    set({ state: asyncData(next) });
-    await persist(next);
-  },
-
-  async setSpecialPointsOverride(kinds) {
-    const cur = get().state;
-    if (cur.status !== 'data') return;
-    const next = copyGameSheet(cur.value, { specialPointsOverride: kinds });
-    set({ state: asyncData(next) });
-    await persist(next);
-  },
-
-  async setGroup(groupId) {
-    const cur = get().state;
-    if (cur.status !== 'data') return;
-    const next = copyGameSheet(cur.value, { groupId });
-    set({ state: asyncData(next) });
-    await persist(next);
-  },
-
-  async setSubstitutions(subs) {
-    const cur = get().state;
-    if (cur.status !== 'data') return;
-    if (!isValidSubstitutionList(cur.value.playerIds, subs)) {
-      throw new Error('Ungueltige Vertretungen fuer diesen Spielbogen.');
-    }
-    const next = copyGameSheet(cur.value, { substitutions: subs });
-    set({ state: asyncData(next) });
-    await persist(next);
-  },
-}));
+subscribeSheetsChanged((ids) => {
+  void reloadIfOpen(ids);
+});
