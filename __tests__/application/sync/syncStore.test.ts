@@ -1,5 +1,6 @@
-import { repositories } from '@/application/stores/repositories';
-import { setSyncApiForTest, useSyncStore } from '@/application/sync/syncStore';
+import { _overrideRepositoriesForTest, repositories } from '@/application/stores/repositories';
+import { rebuildRounds } from '@/application/sync/payloads';
+import { setSyncApiForTest, useSyncStore, withGroupLock } from '@/application/sync/syncStore';
 import { SyncHttpError, SyncOfflineError } from '@/data/sync/syncApi';
 import type { OutboxEntry } from '@/data/sync/syncState';
 import { allGames } from '@/domain/models/gameSheet';
@@ -7,6 +8,7 @@ import {
   addEntry,
   baseState,
   fakeApi,
+  gameRec,
   mkGame,
   rec,
   resetSeq,
@@ -259,6 +261,142 @@ describe('syncStore Entscheidungen', () => {
       (p) => p.playerName === 'Spieler 1 (Club)',
     )!;
     expect(state.playerLinks['g7']).toEqual({ localPlayerId: created.id, groupName: 'Spieler 1' });
+  });
+
+  test('discard entfernt erst das lokale Spiel, dann den Eintrag', async () => {
+    const { first } = await numberTakenSetup();
+    const inner = repositories.gameSheet();
+    _overrideRepositoriesForTest({
+      gameSheet: {
+        ...inner,
+        save: async () => {
+          throw new Error('Speicher voll');
+        },
+      },
+    });
+    await expect(useSyncStore.getState().resolveNumberTaken(first.id, 'discard')).rejects.toThrow(
+      'Speicher voll',
+    );
+    _overrideRepositoriesForTest({ gameSheet: inner });
+    expect((await repositories.syncState().loadOutbox('grp')).map((e) => e.id)).toContain(first.id);
+  });
+
+  test('resolveRejected verwirft Eintrag samt Kette und entfernt das lokale Spiel', async () => {
+    const g = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([g]));
+    const first = addEntry(g, 1, 1);
+    const fc = { ...first.change, clientChangeId: 'follow', expectedGameNumber: null };
+    const follow: OutboxEntry = {
+      ...first,
+      id: 'follow',
+      seqNo: 2,
+      change: fc,
+      chainedTo: first.id,
+    };
+    await repositories.syncState().saveOutboxEntry(first);
+    await repositories.syncState().saveOutboxEntry(follow);
+    api.push.mockRejectedValueOnce(new SyncHttpError(400, 'invalid_change', 0, null));
+    await useSyncStore.getState().syncNow('grp');
+    expect(useSyncStore.getState().byGroup['grp']!.decisions[0]!.decision).toEqual({
+      kind: 'rejected',
+      error: 'invalid_change',
+    });
+
+    await useSyncStore.getState().resolveRejected(first.id);
+
+    expect(await repositories.syncState().loadOutbox('grp')).toEqual([]);
+    expect([...allGames((await repositories.rawGameSheet().load('sh1'))!)]).toEqual([]);
+    expect(useSyncStore.getState().byGroup['grp']!.decisions).toEqual([]);
+  });
+
+  test('Erfassung waehrend eines Durchgangs wird nicht ueberschrieben', async () => {
+    const own = mkGame();
+    const remote = mkGame();
+    const local = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([own]));
+    await repositories
+      .syncState()
+      .saveGroup(baseState({ gameOrder: { sh1: [own.id] }, versions: { [`game:${own.id}`]: 1 } }));
+    api.pullAll.mockResolvedValueOnce({ seq: 1, changes: [gameRec(remote)] });
+    const inner = repositories.player();
+    let capture: Promise<void> | null = null;
+    _overrideRepositoriesForTest({
+      player: {
+        ...inner,
+        loadAll: async () => {
+          // Erfassung mitten im Eingang: nach dem Laden der Boegen, vor dem Speichern.
+          capture ??= withGroupLock('grp', async () => {
+            const s = (await repositories.rawGameSheet().load('sh1'))!;
+            await repositories
+              .rawGameSheet()
+              .save({ ...s, rounds: rebuildRounds([...allGames(s), local], 4) });
+          });
+          return inner.loadAll();
+        },
+      },
+    });
+
+    await useSyncStore.getState().syncNow('grp');
+    await capture;
+    _overrideRepositoriesForTest({ player: inner });
+
+    const sheet = (await repositories.rawGameSheet().load('sh1'))!;
+    expect([...allGames(sheet)].map((x) => x.id)).toEqual([own.id, remote.id, local.id]);
+  });
+
+  test('answerQuestion waehrend laufendem Durchgang geht nicht verloren', async () => {
+    api.pullAll.mockResolvedValueOnce({
+      seq: 1,
+      changes: [rec('player', 'g7', 1, { playerName: 'Spieler 1' })],
+    });
+    await useSyncStore.getState().syncNow('grp');
+    expect(useSyncStore.getState().byGroup['grp']!.question).not.toBeNull();
+    const g = mkGame();
+    await repositories.syncState().saveOutboxEntry(addEntry(g, 1, 1));
+    let release: (() => void) | null = null;
+    api.push.mockImplementationOnce(async (_k, changes) => {
+      await new Promise<void>((r) => {
+        release = r;
+      });
+      return { seq: 1, results: changes.map((c) => result(c, 'applied', 1)) };
+    });
+
+    const pass = useSyncStore.getState().syncNow('grp');
+    for (let i = 0; i < 100 && release === null; i++) await new Promise((r) => setImmediate(r));
+    const answer = useSyncStore.getState().answerQuestion('grp', { createNew: 'Spieler 1 (Club)' });
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    release!();
+    await pass;
+    await answer;
+
+    const state = (await repositories.syncState().loadGroup('grp'))!;
+    expect(state.playerLinks['g7']).toBeDefined();
+    expect(state.versions[`game:${g.id}`]).toBe(1);
+    expect(state.pausedRecords).toEqual([]);
+    expect(useSyncStore.getState().byGroup['grp']!.question).toBeNull();
+  });
+
+  test('unerwarteter Fehler erzeugt syncError-Notice', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const inner = repositories.syncState();
+    _overrideRepositoriesForTest({
+      syncState: {
+        ...inner,
+        loadOutbox: async () => {
+          throw new Error('Speicher kaputt');
+        },
+      },
+    });
+    await useSyncStore.getState().syncNow('grp');
+    _overrideRepositoriesForTest({ syncState: inner });
+
+    const v = useSyncStore.getState().byGroup['grp']!;
+    expect(v.status).toBe('offline');
+    expect(v.notices).toEqual([
+      { kind: 'syncError', text: expect.stringContaining('Speicher kaputt') },
+    ]);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   test('dismissNotice entfernt einen Hinweis', async () => {

@@ -174,6 +174,11 @@ export function gameFromPayload(id: string, p: unknown, toLocal: IdMap): Game {
   return gameFromJson(json);
 }
 
+/** Bogen mit neu aufgebauten Runden aus `gamesInOrder` (4 bzw. 5 Spiele je Runde). */
+export function sheetWithGames(sheet: GameSheet, gamesInOrder: readonly Game[]): GameSheet {
+  return { ...sheet, rounds: rebuildRounds(gamesInOrder, sheet.playerIds.length === 5 ? 5 : 4) };
+}
+
 /**
  * Bildet Runden aus der Serverreihenfolge: feste Bloecke zu 5 (5 Spieler) bzw. 4 Spielen,
  * unabhaengig von der urspruenglichen Rundenaufteilung (Spec).

@@ -96,6 +96,16 @@ describe('SyncStateRepository', () => {
     expect(await createLocalSyncStateRepository(storage).loadOutbox('grp1')).toEqual([e]);
   });
 
+  test('abgelehnter Eintrag ueberlebt Neuladen', async () => {
+    const storage = createInMemoryStorage();
+    const e: OutboxEntry = {
+      ...entry('c1', 'grp1', 1),
+      decision: { kind: 'rejected', error: 'limit_exceeded' },
+    };
+    await createLocalSyncStateRepository(storage).saveOutboxEntry(e);
+    expect(await createLocalSyncStateRepository(storage).loadOutbox('grp1')).toEqual([e]);
+  });
+
   test('deleteOutboxEntry entfernt den Eintrag', async () => {
     const repo = createLocalSyncStateRepository(createInMemoryStorage());
     await repo.saveOutboxEntry(entry('c1', 'grp1', 1));

@@ -32,7 +32,9 @@ export interface SharedGroupState {
 
 export type Decision =
   | { kind: 'numberTaken'; currentGameNumber: number; byDevice: string | null }
-  | { kind: 'versionConflict'; serverVersion: number };
+  | { kind: 'versionConflict'; serverVersion: number }
+  /** Server hat den Eintrag abgelehnt (400/413 mit index); nur Verwerfen moeglich. */
+  | { kind: 'rejected'; error: string };
 
 /** Eintrag im Ausgang: noch nicht vom Server bestaetigte lokale Aenderung. */
 export interface OutboxEntry {

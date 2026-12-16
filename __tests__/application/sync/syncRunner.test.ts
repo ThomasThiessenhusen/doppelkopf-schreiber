@@ -1,4 +1,4 @@
-import { repositories } from '@/application/stores/repositories';
+import { _overrideRepositoriesForTest, repositories } from '@/application/stores/repositories';
 import { runSync } from '@/application/sync/syncRunner';
 import { SyncHttpError, SyncOfflineError } from '@/data/sync/syncApi';
 import type { OutboxEntry } from '@/data/sync/syncState';
@@ -209,6 +209,124 @@ describe('runSync', () => {
     const state = (await repositories.syncState().loadGroup('grp'))!;
     expect(state.playerLinks['g10']).toEqual({ localPlayerId: yann.id, groupName: 'Yann' });
   });
+
+  test('400 mit index markiert den Eintrag als abgelehnt und sendet die anderen', async () => {
+    const a = mkGame();
+    const b = mkGame();
+    await repositories.syncState().saveGroup(baseState());
+    const ea = addEntry(a, 1, 1);
+    const eb0 = addEntry(b, 2, 1);
+    const eb: OutboxEntry = { ...eb0, change: { ...eb0.change, sheetId: 'sh2' } };
+    await repositories.syncState().saveOutboxEntry(ea);
+    await repositories.syncState().saveOutboxEntry(eb);
+    const api = fakeApi();
+    api.push.mockRejectedValueOnce(new SyncHttpError(400, 'invalid_change', 1, null));
+
+    const r = await runSync('grp', api);
+
+    if (r.kind !== 'ok') throw new Error(r.kind);
+    expect(api.push).toHaveBeenCalledTimes(2);
+    expect(api.push.mock.calls[1]![1].map((c) => c.clientChangeId)).toEqual([ea.id]);
+    expect(api.pullAll).toHaveBeenCalledTimes(1);
+    const left = await outbox();
+    expect(left.map((e) => e.id)).toEqual([eb.id]);
+    expect(left[0]!.decision).toEqual({ kind: 'rejected', error: 'invalid_change' });
+    expect(r.decisions.map((d) => d.id)).toEqual([eb.id]);
+    expect(r.notices.map((n) => n.kind)).toEqual(['changeRejected']);
+  });
+
+  test('413 mit index blockiert den Pull nicht', async () => {
+    const a = mkGame();
+    const remote = mkGame();
+    await repositories.rawGameSheet().save(sheetWith([]));
+    await repositories.syncState().saveGroup(baseState());
+    await repositories.syncState().saveOutboxEntry(addEntry(a, 1, 1));
+    const api = fakeApi();
+    api.push.mockRejectedValueOnce(new SyncHttpError(413, 'limit_exceeded', 0, null));
+    api.pullAll.mockResolvedValueOnce({ seq: 1, changes: [gameRec(remote)] });
+
+    const r = await runSync('grp', api);
+
+    expect(r.kind).toBe('ok');
+    expect(api.push).toHaveBeenCalledTimes(1);
+    expect((await outbox())[0]!.decision).toEqual({ kind: 'rejected', error: 'limit_exceeded' });
+    expect((await repositories.syncState().loadGroup('grp'))!.gameOrder['sh1']).toEqual([
+      remote.id,
+    ]);
+  });
+
+  test('sonstiger HTTP-Fehler beim Senden: Ausgang bleibt, gelesen wird trotzdem', async () => {
+    const a = mkGame();
+    await repositories.syncState().saveGroup(baseState());
+    const ea = addEntry(a, 1, 1);
+    await repositories.syncState().saveOutboxEntry(ea);
+    const api = fakeApi();
+    api.push.mockRejectedValueOnce(new SyncHttpError(500, 'internal', null, null));
+
+    const r = await runSync('grp', api);
+
+    expect(r.kind).toBe('ok');
+    expect(api.push).toHaveBeenCalledTimes(1);
+    expect(api.pullAll).toHaveBeenCalledTimes(1);
+    expect(await outbox()).toEqual([ea]);
+  });
+
+  test.each([
+    ['vor', false],
+    ['nach', true],
+  ])(
+    'Absturz %s dem State-Speichern in pushOutbox verliert keine gameOrder-Position',
+    async (_l, writes) => {
+      const g = mkGame();
+      await repositories.syncState().saveGroup(baseState());
+      const first = addEntry(g, 1, 1);
+      const fc = { ...first.change, clientChangeId: 'follow', expectedGameNumber: null };
+      const follow: OutboxEntry = {
+        ...first,
+        id: 'follow',
+        seqNo: 2,
+        change: fc,
+        chainedTo: first.id,
+      };
+      await repositories.syncState().saveOutboxEntry(first);
+      await repositories.syncState().saveOutboxEntry(follow);
+      const inner = repositories.syncState();
+      let calls = 0;
+      // Absturz beim ersten State-Speichern nach der Push-Antwort (vor bzw. nach dem Schreiben):
+      // Ausgang darf erst danach geaendert werden, sonst fehlt das Spiel in gameOrder.
+      const crashing = {
+        ...inner,
+        saveGroup: async (s: Parameters<typeof inner.saveGroup>[0]) => {
+          if (++calls === 1) {
+            if (writes) await inner.saveGroup(s);
+            throw new Error('Absturz');
+          }
+          await inner.saveGroup(s);
+        },
+      };
+      _overrideRepositoriesForTest({ syncState: crashing });
+      const api = fakeApi();
+      await expect(runSync('grp', api)).rejects.toThrow('Absturz');
+
+      _overrideRepositoriesForTest({ syncState: inner });
+      api.push.mockImplementation(async (_k, changes) => ({
+        seq: 1,
+        results: changes.map((c) =>
+          result(
+            c,
+            c.clientChangeId === first.id ? 'duplicate' : 'applied',
+            c.clientChangeId === first.id ? 1 : 2,
+          ),
+        ),
+      }));
+      await runSync('grp', api);
+
+      const state = (await repositories.syncState().loadGroup('grp'))!;
+      expect(state.gameOrder['sh1']).toEqual([g.id]);
+      expect(api.push.mock.calls.at(-1)![1][0]!.baseVersion).toBe(1);
+      expect(await outbox()).toEqual([]);
+    },
+  );
 
   test('offene Spielerfrage: Durchgang haelt an, solange sie offen ist kein Pull', async () => {
     await repositories.syncState().saveGroup(baseState());

@@ -8,12 +8,15 @@ import {
   resolveNumberTaken as resolveNumberTakenEntry,
   resolveVersionConflict as resolveVersionConflictEntry,
 } from '@/application/sync/outbox';
-import { rebuildRounds } from '@/application/sync/payloads';
+import { withGroupLock } from '@/application/sync/groupLock';
+import { sheetWithGames } from '@/application/sync/payloads';
 import { runSync, type RunResult } from '@/application/sync/syncRunner';
 import { createSyncApi, type SyncApi } from '@/data/sync/syncApi';
 import type { OutboxEntry } from '@/data/sync/syncState';
 import { allGames } from '@/domain/models/gameSheet';
 import { createPlayer } from '@/domain/models/player';
+
+export { withGroupLock };
 
 export type GroupSyncView = {
   status: 'idle' | 'syncing' | 'offline' | 'unshared';
@@ -34,6 +37,8 @@ export interface SyncStoreState {
   setFocus: (groupId: string | null, mode: FocusMode) => void;
   resolveNumberTaken: (entryId: string, choice: 'append' | 'discard') => Promise<void>;
   resolveVersionConflict: (entryId: string, choice: 'resend' | 'takeServer') => Promise<void>;
+  /** Vom Server abgelehnten Eintrag verwerfen (samt Kette; nie angenommenes Spiel auch lokal). */
+  resolveRejected: (entryId: string) => Promise<void>;
   answerQuestion: (groupId: string, answer: QuestionAnswer) => Promise<void>;
   dismissNotice: (groupId: string, index: number) => void;
 }
@@ -119,6 +124,36 @@ async function findEntry(
 }
 
 /**
+ * Fuehrt `fn` im Gruppen-Lock mit dem frisch gelesenen Eintrag aus (Ruling 15 c/d); liefert die
+ * Gruppen-ID fuer den anschliessenden Durchgang.
+ */
+async function withEntry(
+  entryId: string,
+  fn: (entry: OutboxEntry, all: readonly OutboxEntry[]) => Promise<void>,
+): Promise<string> {
+  const { entry } = await findEntry(entryId);
+  await withGroupLock(entry.groupId, async () => {
+    const fresh = await findEntry(entryId);
+    await fn(fresh.entry, fresh.all);
+  });
+  return entry.groupId;
+}
+
+/** Neues, noch nie angenommenes Spiel (lebt nur lokal, solange der Eintrag nicht bestaetigt ist). */
+function isUnconfirmedGameAdd(e: OutboxEntry): boolean {
+  const c = e.change;
+  return c.kind === 'game' && !c.deleted && c.baseVersion === 0 && c.expectedGameNumber !== null;
+}
+
+/** Verwirft `entry` samt Kette; ein nie angenommenes Spiel wird vorher lokal entfernt (Ruling 15 f). */
+async function discardEntry(entry: OutboxEntry, all: readonly OutboxEntry[]): Promise<void> {
+  if (isUnconfirmedGameAdd(entry) && entry.change.sheetId !== null) {
+    await removeLocalGame(entry.change.sheetId, entry.change.entityId);
+  }
+  await replaceEntry(entry, all, null);
+}
+
+/**
  * Ersetzt `entry` durch `replacement` (neue clientChangeId) und haengt wartende Folge-Eintraege
  * um bzw. verwirft `entry` samt Kette — in einem Schritt (Ruling 7).
  */
@@ -142,8 +177,7 @@ async function removeLocalGame(sheetId: string, gameId: string): Promise<void> {
   const sheet = await repositories.rawGameSheet().load(sheetId);
   if (sheet === null) return;
   const games = [...allGames(sheet)].filter((g) => g.id !== gameId);
-  const count = sheet.playerIds.length === 5 ? 5 : 4;
-  await repositories.rawGameSheet().save({ ...sheet, rounds: rebuildRounds(games, count) });
+  await repositories.rawGameSheet().save(sheetWithGames(sheet, games));
 }
 
 export const useSyncStore = create<SyncStoreState>((set, get) => {
@@ -158,13 +192,20 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
     clearTimer(groupId);
     patch(groupId, { status: 'syncing' });
     let result: RunResult;
+    let failure: Notice | null = null;
     try {
-      result = await runSync(groupId, api);
-    } catch {
-      // Unerwarteter Fehler (z. B. Speicher): wie offline behandeln, damit der Takt weiterlaeuft.
+      result = await withGroupLock(groupId, () => runSync(groupId, api));
+    } catch (e) {
+      // Ruling 15 (e): unerwarteter Fehler (z. B. Speicher) nie still — Warnung, Hinweis, Backoff.
+      console.warn('Abgleich fehlgeschlagen', groupId, e);
+      failure = { kind: 'syncError', text: e instanceof Error ? e.message : String(e) };
       result = { kind: 'offline' };
     }
     if (gen !== generation) return;
+    if (failure !== null) {
+      const prev = get().byGroup[groupId] ?? EMPTY;
+      patch(groupId, { notices: [...prev.notices, failure] });
+    }
     switch (result.kind) {
       case 'ok': {
         const prev = get().byGroup[groupId] ?? EMPTY;
@@ -238,78 +279,94 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
     },
 
     async resolveNumberTaken(entryId, choice) {
-      const { entry, all } = await findEntry(entryId);
-      if (entry.decision?.kind !== 'numberTaken') throw new Error('keine offene Spielnummer-Frage');
-      const state = await repositories.syncState().loadGroup(entry.groupId);
-      const sheetId = entry.change.sheetId;
-      const known =
-        state !== null && sheetId !== null ? (state.gameOrder[sheetId]?.length ?? 0) : 0;
-      const expected = Math.max(entry.decision.currentGameNumber, known + 1);
-      await replaceEntry(entry, all, resolveNumberTakenEntry(entry, choice, expected));
-      if (choice === 'discard' && sheetId !== null) {
-        await removeLocalGame(sheetId, entry.change.entityId);
-      }
-      await get().syncNow(entry.groupId);
+      const groupId = await withEntry(entryId, async (entry, all) => {
+        if (entry.decision?.kind !== 'numberTaken') {
+          throw new Error('keine offene Spielnummer-Frage');
+        }
+        if (choice === 'discard') {
+          await discardEntry(entry, all);
+          return;
+        }
+        const state = await repositories.syncState().loadGroup(entry.groupId);
+        const sheetId = entry.change.sheetId;
+        const known =
+          state !== null && sheetId !== null ? (state.gameOrder[sheetId]?.length ?? 0) : 0;
+        const expected = Math.max(entry.decision.currentGameNumber, known + 1);
+        await replaceEntry(entry, all, resolveNumberTakenEntry(entry, choice, expected));
+      });
+      await get().syncNow(groupId);
     },
 
     async resolveVersionConflict(entryId, choice) {
-      const { entry, all } = await findEntry(entryId);
-      if (entry.decision?.kind !== 'versionConflict')
-        throw new Error('kein offener Versionskonflikt');
-      await replaceEntry(
-        entry,
-        all,
-        resolveVersionConflictEntry(entry, choice, entry.decision.serverVersion),
-      );
-      await get().syncNow(entry.groupId);
+      const groupId = await withEntry(entryId, async (entry, all) => {
+        if (entry.decision?.kind !== 'versionConflict') {
+          throw new Error('kein offener Versionskonflikt');
+        }
+        await replaceEntry(
+          entry,
+          all,
+          resolveVersionConflictEntry(entry, choice, entry.decision.serverVersion),
+        );
+      });
+      await get().syncNow(groupId);
+    },
+
+    async resolveRejected(entryId) {
+      const groupId = await withEntry(entryId, async (entry, all) => {
+        if (entry.decision?.kind !== 'rejected') throw new Error('kein abgelehnter Eintrag');
+        await discardEntry(entry, all);
+      });
+      await get().syncNow(groupId);
     },
 
     async answerQuestion(groupId, answer) {
-      const question = get().byGroup[groupId]?.question ?? null;
-      if (question === null) throw new Error('keine offene Spielerfrage');
-      const sync = repositories.syncState();
-      const state = await sync.loadGroup(groupId);
-      if (state === null) throw new Error(`Gruppe ${groupId} ist nicht geteilt`);
-      const links = { ...state.playerLinks };
-      const players = await repositories.player().loadAll();
+      await withGroupLock(groupId, async () => {
+        const question = get().byGroup[groupId]?.question ?? null;
+        if (question === null) throw new Error('keine offene Spielerfrage');
+        const sync = repositories.syncState();
+        const state = await sync.loadGroup(groupId);
+        if (state === null) throw new Error(`Gruppe ${groupId} ist nicht geteilt`);
+        const links = { ...state.playerLinks };
+        const players = await repositories.player().loadAll();
 
-      if (question.kind === 'newGroupPlayer' && 'link' in answer) {
-        if (!players.some((p) => p.id === answer.link))
-          throw new Error('lokaler Spieler unbekannt');
-        if (Object.values(links).some((l) => l.localPlayerId === answer.link)) {
-          throw new Error('lokaler Spieler ist in dieser Gruppe schon verknuepft');
+        if (question.kind === 'newGroupPlayer' && 'link' in answer) {
+          if (!players.some((p) => p.id === answer.link))
+            throw new Error('lokaler Spieler unbekannt');
+          if (Object.values(links).some((l) => l.localPlayerId === answer.link)) {
+            throw new Error('lokaler Spieler ist in dieser Gruppe schon verknuepft');
+          }
+          links[question.groupPlayerId] = {
+            localPlayerId: answer.link,
+            groupName: question.groupName,
+          };
+        } else if (question.kind === 'newGroupPlayer' && 'createNew' in answer) {
+          const name = answer.createNew.trim();
+          if (name === '') throw new Error('Spielername fehlt');
+          if (players.some((p) => nameKey(p.playerName) === nameKey(name))) {
+            throw new Error(`Spielername ${name} ist schon vergeben`);
+          }
+          const created = createPlayer({ playerName: name });
+          await repositories.player().save(created);
+          links[question.groupPlayerId] = {
+            localPlayerId: created.id,
+            groupName: question.groupName,
+          };
+        } else if (question.kind === 'mergedGroupPlayers' && 'mergeTo' in answer) {
+          if (answer.mergeTo !== question.localA && answer.mergeTo !== question.localB) {
+            throw new Error('Ziel muss einer der beiden verknuepften Spieler sein');
+          }
+          // Beide Gruppen-IDs zeigen danach auf den gewaehlten lokalen Spieler.
+          for (const id of [question.keptGroupId, question.droppedGroupId]) {
+            const l = links[id];
+            if (l !== undefined) links[id] = { ...l, localPlayerId: answer.mergeTo };
+          }
+        } else {
+          throw new Error('Antwort passt nicht zur Frage');
         }
-        links[question.groupPlayerId] = {
-          localPlayerId: answer.link,
-          groupName: question.groupName,
-        };
-      } else if (question.kind === 'newGroupPlayer' && 'createNew' in answer) {
-        const name = answer.createNew.trim();
-        if (name === '') throw new Error('Spielername fehlt');
-        if (players.some((p) => nameKey(p.playerName) === nameKey(name))) {
-          throw new Error(`Spielername ${name} ist schon vergeben`);
-        }
-        const created = createPlayer({ playerName: name });
-        await repositories.player().save(created);
-        links[question.groupPlayerId] = {
-          localPlayerId: created.id,
-          groupName: question.groupName,
-        };
-      } else if (question.kind === 'mergedGroupPlayers' && 'mergeTo' in answer) {
-        if (answer.mergeTo !== question.localA && answer.mergeTo !== question.localB) {
-          throw new Error('Ziel muss einer der beiden verknuepften Spieler sein');
-        }
-        // Beide Gruppen-IDs zeigen danach auf den gewaehlten lokalen Spieler.
-        for (const id of [question.keptGroupId, question.droppedGroupId]) {
-          const l = links[id];
-          if (l !== undefined) links[id] = { ...l, localPlayerId: answer.mergeTo };
-        }
-      } else {
-        throw new Error('Antwort passt nicht zur Frage');
-      }
 
-      await sync.saveGroup({ ...state, playerLinks: links });
-      patch(groupId, { question: null });
+        await sync.saveGroup({ ...state, playerLinks: links });
+        patch(groupId, { question: null });
+      });
       await get().syncNow(groupId);
     },
 

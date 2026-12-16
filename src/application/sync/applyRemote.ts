@@ -1,8 +1,8 @@
 import {
   applyGroupPayload,
   gameFromPayload,
-  rebuildRounds,
   sheetFromPayload,
+  sheetWithGames,
   UnknownPlayerError,
   type IdMap,
 } from '@/application/sync/payloads';
@@ -44,7 +44,9 @@ export type Notice = {
     | 'playerRenamedInGroup'
     | 'unknownPlayerCreated'
     | 'placeholderNameTaken'
-    | 'recordSkipped';
+    | 'recordSkipped'
+    | 'changeRejected'
+    | 'syncError';
   text: string;
 };
 
@@ -176,12 +178,7 @@ export function applyRemote(
       return g === undefined ? [] : [g];
     });
     const pending = (local.pendingGames.get(sheetId) ?? []).filter((g) => !inOrder.has(g.id));
-    const count = sheet.playerIds.length === 5 ? 5 : 4;
-    sheetsToSave.push({
-      ...sheet,
-      rounds: rebuildRounds([...inOrderGames, ...pending], count),
-      dirty: false,
-    });
+    sheetsToSave.push({ ...sheetWithGames(sheet, [...inOrderGames, ...pending]), dirty: false });
   }
 
   return {

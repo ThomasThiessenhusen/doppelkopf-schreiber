@@ -8,7 +8,7 @@ import {
 } from '@/application/sync/applyRemote';
 import { applyPushResults, nextBatch } from '@/application/sync/outbox';
 import { SyncHttpError, SyncOfflineError, type SyncApi } from '@/data/sync/syncApi';
-import type { ChangeRecord } from '@/data/sync/syncApiTypes';
+import type { ChangeRecord, PushResponse } from '@/data/sync/syncApiTypes';
 import type { OutboxEntry, SharedGroupState } from '@/data/sync/syncState';
 import type { Game } from '@/domain/models/game';
 import { allGames, type GameSheet } from '@/domain/models/gameSheet';
@@ -42,9 +42,10 @@ export async function runSync(groupId: string, api: SyncApi): Promise<RunResult>
   let state: SharedGroupState = loaded;
 
   try {
-    state = await pushOutbox(state, api);
+    const pushed = await pushOutbox(state, api);
+    state = pushed.state;
 
-    const notices: Notice[] = [];
+    const notices: Notice[] = [...pushed.notices];
     if (state.pausedRecords.length > 0) {
       // Angehaltene Eintraege zuerst; bleibt die Frage offen, wird nicht weiter gelesen.
       const r = await applyAndSave(state, []);
@@ -66,7 +67,7 @@ export async function runSync(groupId: string, api: SyncApi): Promise<RunResult>
       return { kind: 'unshared', reason: e.status === 404 ? 'not_found' : 'gone' };
     }
     if (e.status === 429) return { kind: 'retryAfter', seconds: e.retryAfterS ?? 60 };
-    // Sonstige Server-Fehler: wie nicht erreichbar behandeln (Backoff, lokal weiter eintragen).
+    // Sonstige Server-Fehler beim Lesen: wie nicht erreichbar (Backoff, lokal weiter eintragen).
     return { kind: 'offline' };
   }
 }
@@ -80,30 +81,57 @@ async function ok(
   return { kind: 'ok', notices, question, decisions: outbox.filter((e) => e.decision !== null) };
 }
 
-async function pushOutbox(start: SharedGroupState, api: SyncApi): Promise<SharedGroupState> {
+/**
+ * Sendet den Ausgang in Paketen. 400/413 mit `index`: der Server hat das ganze Paket verworfen;
+ * der genannte Eintrag bekommt die Entscheidung `rejected`, die uebrigen gehen erneut raus
+ * (Ruling 15). Andere HTTP-Fehler (ausser 404/410/429) beenden nur das Senden dieses Durchgangs,
+ * gelesen wird trotzdem. Offline, 404, 410 und 429 werden an den Aufrufer weitergereicht.
+ */
+async function pushOutbox(
+  start: SharedGroupState,
+  api: SyncApi,
+): Promise<{ state: SharedGroupState; notices: Notice[] }> {
   const sync = repositories.syncState();
   const deviceName = await currentDeviceName();
+  const notices: Notice[] = [];
   let state = start;
   for (let round = 0; round < MAX_PUSH_ROUNDS; round++) {
     const batch = nextBatch(await sync.loadOutbox(state.groupId));
     if (batch.length === 0) break;
-    const res = await api.push(
-      state.groupKey,
-      batch.map((e) =>
-        e.change.deviceName.trim() === '' ? { ...e.change, deviceName } : e.change,
-      ),
-    );
+    let res: PushResponse;
+    try {
+      res = await api.push(
+        state.groupKey,
+        batch.map((e) =>
+          e.change.deviceName.trim() === '' ? { ...e.change, deviceName } : e.change,
+        ),
+      );
+    } catch (e) {
+      if (!(e instanceof SyncHttpError) || [404, 410, 429].includes(e.status)) throw e;
+      const bad = e.index === null ? undefined : batch[e.index];
+      if ((e.status === 400 || e.status === 413) && bad !== undefined) {
+        await sync.saveOutboxEntry({ ...bad, decision: { kind: 'rejected', error: e.error } });
+        notices.push({
+          kind: 'changeRejected',
+          text: `${bad.change.kind} ${bad.change.entityId}: ${e.error}`,
+        });
+        continue;
+      }
+      break;
+    }
     // Ruling 7: wartende Eintraege frisch lesen, auch die waehrend der Anfrage erfassten.
     const sent = new Set(batch.map((e) => e.id));
     const queued = (await sync.loadOutbox(state.groupId)).filter((e) => !sent.has(e.id));
     const out = applyPushResults(state, batch, res, queued);
-    for (const u of out.update) await sync.saveOutboxEntry(u);
-    for (const id of out.remove) await sync.deleteOutboxEntry(id);
+    // Ruling 15 (b): zuerst den State (versions, gameOrder), dann den Ausgang aendern. Bricht es
+    // dazwischen ab, wird der Eintrag erneut gesendet und als duplicate bestaetigt.
     state = out.state;
     await sync.saveGroup(state);
+    for (const u of out.update) await sync.saveOutboxEntry(u);
+    for (const id of out.remove) await sync.deleteOutboxEntry(id);
     if (out.remove.length === 0 && out.update.length === 0) break;
   }
-  return state;
+  return { state, notices };
 }
 
 /** Lokale Sicht fuer den Eingang (Ruling 14: offene Spiele = nicht in gameOrder, lokale Reihenfolge). */
