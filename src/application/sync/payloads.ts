@@ -2,7 +2,12 @@ import { gameFromJson, gameToJson, type Game } from '@/domain/models/game';
 import { gameSheetFromJson, type GameSheet } from '@/domain/models/gameSheet';
 import { groupTypeFromJson, groupTypeToJson } from '@/domain/models/groupType';
 import type { Round } from '@/domain/models/round';
-import { copySheetGroup, type SheetGroup } from '@/domain/models/sheetGroup';
+import {
+  copySheetGroup,
+  seriesRefFromJson,
+  seriesRefToJson,
+  type SheetGroup,
+} from '@/domain/models/sheetGroup';
 import { substitutionToJson } from '@/domain/models/substitution';
 import { bockStackingModeToJson } from '@/domain/scoring/bockStackingMode';
 import { specialPointsToJson } from '@/domain/scoring/specialPoints';
@@ -58,11 +63,19 @@ function asRecord(p: unknown, what: string): Record<string, unknown> {
   return p as Record<string, unknown>;
 }
 
-export function groupToPayload(g: SheetGroup): { name: string; type: string } {
-  return { name: g.name, type: groupTypeToJson(g.type) };
+/** `series` wird immer gesendet (`null` = keine Serie), damit Entfernen andere Geraete erreicht. */
+export function groupToPayload(g: SheetGroup): {
+  name: string;
+  type: string;
+  series: Record<string, unknown> | null;
+} {
+  return { name: g.name, type: groupTypeToJson(g.type), series: seriesRefToJson(g.series) };
 }
 
-/** Uebernimmt Name und Typ aus dem Server-Payload; Ergebnis ist nicht dirty. */
+/**
+ * Uebernimmt Name, Typ und Serie aus dem Server-Payload; Ergebnis ist nicht dirty.
+ * Fehlt `series` (Payload einer aelteren App), bleibt die lokale Zuordnung erhalten.
+ */
 export function applyGroupPayload(g: SheetGroup, p: unknown): SheetGroup {
   const rec = asRecord(p, 'group');
   const name = rec['name'];
@@ -72,6 +85,7 @@ export function applyGroupPayload(g: SheetGroup, p: unknown): SheetGroup {
   return copySheetGroup(g, {
     name,
     type: groupTypeFromJson(type),
+    series: seriesRefFromJson(rec['series']),
     updatedAt: g.updatedAt,
     dirty: false,
   });

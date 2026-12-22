@@ -5,6 +5,7 @@ import { copyGameSheet } from '@/domain/models/gameSheet';
 import { type GroupType } from '@/domain/models/groupType';
 import {
   copySheetGroup,
+  type SeriesRef,
   type SheetGroup,
 } from '@/domain/models/sheetGroup';
 import { repositories } from '@/application/stores/repositories';
@@ -16,9 +17,15 @@ export interface SheetGroupListState {
   groups: readonly SheetGroup[];
   error: Error | null;
   refresh: () => Promise<void>;
-  create: (input: { name: string; type: GroupType }) => Promise<SheetGroup>;
+  create: (input: { name: string; type: GroupType; series?: SeriesRef }) => Promise<SheetGroup>;
   rename: (id: string, newName: string) => Promise<void>;
   setType: (id: string, newType: GroupType) => Promise<void>;
+  /** Ordnet die Gruppe einer Serie zu (`null` = aus der Serie entfernen). */
+  setSeries: (id: string, series: SeriesRef | null) => Promise<void>;
+  /** Benennt die Serie in allen lokalen Gruppen um. */
+  renameSeries: (seriesId: string, newName: string) => Promise<void>;
+  /** Entfernt die Serie aus allen lokalen Gruppen; Gruppen und Boegen bleiben. */
+  dissolveSeries: (seriesId: string) => Promise<void>;
   /**
    * Loescht die Gruppe und entkoppelt alle zugeordneten Spielboegen
    * (setzt deren `groupId` auf null). Die Spielboegen bleiben erhalten.
@@ -52,6 +59,7 @@ export const useSheetGroupListStore = create<SheetGroupListState>((set, get) => 
       id: newId(),
       name: input.name,
       type: input.type,
+      ...(input.series === undefined ? {} : { series: input.series }),
       createdAt: now,
       updatedAt: now,
       dirty: true,
@@ -79,6 +87,26 @@ export const useSheetGroupListStore = create<SheetGroupListState>((set, get) => 
     set({
       groups: get().groups.map((g) => (g.id === id ? updated : g)),
     });
+  },
+
+  async setSeries(id, series) {
+    const group = get().groups.find((g) => g.id === id);
+    if (group === undefined) return;
+    const updated = copySheetGroup(group, { series });
+    await repositories.sheetGroup().save(updated);
+    set({
+      groups: get().groups.map((g) => (g.id === id ? updated : g)),
+    });
+  },
+
+  async renameSeries(seriesId, newName) {
+    await updateSeriesMembers(seriesId, (g) =>
+      copySheetGroup(g, { series: { id: seriesId, name: newName } }),
+    );
+  },
+
+  async dissolveSeries(seriesId) {
+    await updateSeriesMembers(seriesId, (g) => copySheetGroup(g, { series: null }));
   },
 
   async deleteWithSheetsDecoupled(id) {
@@ -110,3 +138,21 @@ export const useSheetGroupListStore = create<SheetGroupListState>((set, get) => 
     set({ groups: get().groups.filter((g) => g.id !== id) });
   },
 }));
+
+/** Speichert jede lokale Gruppe der Serie mit `change` (geteilte Gruppen gehen in den Sync). */
+async function updateSeriesMembers(
+  seriesId: string,
+  change: (g: SheetGroup) => SheetGroup,
+): Promise<void> {
+  const { groups } = useSheetGroupListStore.getState();
+  const updated = new Map<string, SheetGroup>();
+  for (const g of groups) {
+    if (g.series?.id !== seriesId) continue;
+    const next = change(g);
+    await repositories.sheetGroup().save(next);
+    updated.set(g.id, next);
+  }
+  useSheetGroupListStore.setState({
+    groups: useSheetGroupListStore.getState().groups.map((g) => updated.get(g.id) ?? g),
+  });
+}

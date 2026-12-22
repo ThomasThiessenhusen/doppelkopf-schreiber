@@ -55,6 +55,7 @@ import { useSheetGroupListStore } from '@/application/stores/sheetGroupListStore
 import { useSheetStore } from '@/application/stores/sheetStore';
 import { createPlayerLookup, resolveSheetPlayers } from '@/domain/models/playerLookup';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
+import { MAX_TEXT_LENGTH } from '@/presentation/inputLimits';
 import { Scoreboard } from '@/presentation/widgets/Scoreboard';
 import { RoundSection } from '@/presentation/widgets/RoundSection';
 import { effectiveSubstitutions, type Substitution } from '@/domain/models/substitution';
@@ -534,6 +535,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
               value={renameValue}
               onChangeText={setRenameValue}
               placeholder={t('sheet.titlePlaceholder')}
+              maxLength={MAX_TEXT_LENGTH}
               autoFocus
             />
           </Dialog.Content>
@@ -680,6 +682,7 @@ function Loaded({ sheet }: { sheet: GameSheet }) {
             <TextInput
               mode="outlined"
               label={t('sheet.groupNewName')}
+              maxLength={MAX_TEXT_LENGTH}
               value={groupNewName}
               onChangeText={setGroupNewName}
               autoFocus

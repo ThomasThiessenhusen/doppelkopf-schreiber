@@ -33,6 +33,7 @@ import { useSettingsStore } from '@/application/stores/settingsStore';
 import { useSheetGroupListStore } from '@/application/stores/sheetGroupListStore';
 import { useSheetListStore } from '@/application/stores/sheetListStore';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
+import { MAX_TEXT_LENGTH } from '@/presentation/inputLimits';
 import { saveErrorText } from '@/presentation/screens/sync/decisionText';
 
 export interface NewSheetScreenProps {
@@ -185,6 +186,7 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
     <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }}>
       <TextInput
         label={t('newSheet.titleLabel')}
+        maxLength={MAX_TEXT_LENGTH}
         placeholder={t('newSheet.titlePlaceholder')}
         mode="outlined"
         value={title}
@@ -383,6 +385,7 @@ export function NewSheetScreen({ initialGroupId = null }: NewSheetScreenProps) {
           <TextInput
             mode="outlined"
             label={t('newSheet.groupNewName')}
+            maxLength={MAX_TEXT_LENGTH}
             value={groupNewName}
             onChangeText={setGroupNewName}
             autoFocus

@@ -156,11 +156,38 @@ describe('payloads', () => {
       updatedAt: new Date('2026-01-02T00:00:00.000Z'),
       dirty: true,
     };
-    expect(groupToPayload(g)).toEqual({ name: 'Alt', type: 'season' });
+    expect(groupToPayload(g)).toEqual({ name: 'Alt', type: 'season', series: null });
     const applied = applyGroupPayload(g, { name: 'Neu', type: 'tournament' });
     expect(applied.name).toBe('Neu');
     expect(applied.type).toBe('tournament');
     expect(applied.dirty).toBe(false);
+    expect(applied.series).toBeUndefined();
     expect(playerToPayload('Anna')).toEqual({ playerName: 'Anna' });
+  });
+
+  test('Gruppen-Payload mit Serie: setzen, entfernen, fehlend (alte App) behaelt sie', () => {
+    const g: SheetGroup = {
+      id: 'grp',
+      name: 'Saison 2026',
+      type: GroupType.season,
+      series: { id: 's1', name: 'Donnerstag' },
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+      dirty: true,
+    };
+    expect(groupToPayload(g)).toEqual({
+      name: 'Saison 2026',
+      type: 'season',
+      series: { id: 's1', name: 'Donnerstag' },
+    });
+    // Andere Serie vom Server
+    const moved = applyGroupPayload(g, { name: 'Saison 2026', type: 'season', series: { id: 's2', name: 'Freitag' } });
+    expect(moved.series).toEqual({ id: 's2', name: 'Freitag' });
+    // Ausdruecklich entfernt
+    expect(applyGroupPayload(g, { name: 'Saison 2026', type: 'season', series: null }).series).toBeUndefined();
+    // Feld fehlt (aeltere App hat umbenannt): Zuordnung bleibt
+    const renamedByOldApp = applyGroupPayload(g, { name: 'Saison 26', type: 'season' });
+    expect(renamedByOldApp.name).toBe('Saison 26');
+    expect(renamedByOldApp.series).toEqual({ id: 's1', name: 'Donnerstag' });
   });
 });

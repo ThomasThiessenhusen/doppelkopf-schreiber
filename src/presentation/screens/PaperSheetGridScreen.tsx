@@ -38,6 +38,7 @@ import { formatDate, formatTime, parseDateTime } from '@/domain/dateTimeInput';
 import { createPlayer, playerDisplayName, type Player } from '@/domain/models/player';
 import type { RootStackParamList } from '@/navigation/types';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
+import { MAX_TEXT_LENGTH } from '@/presentation/inputLimits';
 
 const IDX_W = 28;
 const ACT_W = 36;
@@ -264,6 +265,7 @@ export function PaperSheetGridScreen() {
       <TextInput
         mode="outlined"
         label={t('paperImport.titleLabel')}
+        maxLength={MAX_TEXT_LENGTH}
         value={g.title}
         onChangeText={(title) => update({ ...g, title })}
       />
@@ -311,6 +313,7 @@ export function PaperSheetGridScreen() {
                   dense
                   mode="outlined"
                   label={t('paperImport.columnNameLabel')}
+                  maxLength={MAX_TEXT_LENGTH}
                   value={name}
                   contentStyle={{ paddingHorizontal: 4 }}
                   style={{ textAlign: 'center' }}

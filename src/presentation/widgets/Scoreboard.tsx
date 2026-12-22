@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { Card, Icon, SegmentedButtons, Text, useTheme } from 'react-native-paper';
 
@@ -58,6 +58,7 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
   const { t } = useTranslation();
   const theme = useTheme();
   const [view, setView] = useState<ScoreboardView>('games');
+  const scrollRef = useRef<ScrollView>(null);
 
   let crossSum = 0;
   for (const v of totalsByPlayerId.values()) crossSum += v;
@@ -156,8 +157,12 @@ export function Scoreboard({ players, totalsByPlayerId, pointsByGame }: Scoreboa
 
         {/* Game rows — internal scroll fuer lange Spielbogen */}
         <ScrollView
+          ref={scrollRef}
           style={{ maxHeight: ROW_HEIGHT * VISIBLE_ROWS }}
           nestedScrollEnabled
+          // Standardmaessig das letzte Spiel zeigen: beim Oeffnen und wenn Spiele
+          // hinzukommen/wegfallen (Inhaltshoehe aendert sich) ans Ende scrollen.
+          onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
         >
           {pointsByGame.map((row, idx) => (
             <View
