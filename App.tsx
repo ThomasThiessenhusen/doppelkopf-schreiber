@@ -27,6 +27,7 @@ import { SheetScreen } from '@/presentation/screens/SheetScreen';
 import { AddGameScreen } from '@/presentation/screens/AddGameScreen';
 import { GroupManagementScreen } from '@/presentation/screens/GroupManagementScreen';
 import { GroupRankingsScreen } from '@/presentation/screens/GroupRankingsScreen';
+import { SeriesStatsScreen } from '@/presentation/screens/SeriesStatsScreen';
 import { PlayerManagementScreen } from '@/presentation/screens/PlayerManagementScreen';
 import { SettingsScreen } from '@/presentation/screens/SettingsScreen';
 import { ImportReviewScreen } from '@/presentation/screens/ImportReviewScreen';
@@ -55,6 +56,10 @@ function AddGameRoute({ route }: { route: RouteProp<RootStackParamList, 'AddGame
 
 function GroupRankingsRoute({ route }: { route: RouteProp<RootStackParamList, 'GroupRankings'> }) {
   return <GroupRankingsScreen groupId={route.params.groupId} />;
+}
+
+function SeriesStatsRoute({ route }: { route: RouteProp<RootStackParamList, 'SeriesStats'> }) {
+  return <SeriesStatsScreen seriesId={route.params.seriesId} />;
 }
 
 function ImportReviewRoute({ route }: { route: RouteProp<RootStackParamList, 'ImportReview'> }) {
@@ -140,6 +145,11 @@ function LocalizedStack({ theme }: { theme: typeof lightTheme }) {
         name="GroupRankings"
         component={GroupRankingsRoute}
         options={{ title: t('nav.rankings') }}
+      />
+      <Stack.Screen
+        name="SeriesStats"
+        component={SeriesStatsRoute}
+        options={{ title: t('nav.seriesStats') }}
       />
       <Stack.Screen
         name="Players"

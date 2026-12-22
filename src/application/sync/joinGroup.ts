@@ -304,6 +304,7 @@ async function joinLocked(
         id: newId(),
         name: `${existingGroup?.name ?? str(groupRec.payload, 'name') ?? ''} (lokale Kopie)`,
         type: existingGroup?.type ?? GroupType.season,
+        ...(existingGroup?.series === undefined ? {} : { series: existingGroup.series }),
         createdAt: now,
         updatedAt: now,
         dirty: false,

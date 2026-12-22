@@ -1,7 +1,10 @@
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useMemo, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import {
   ActivityIndicator,
+  Button,
   Card,
   Divider,
   List,
@@ -18,10 +21,13 @@ import { useSettingsStore } from '@/application/stores/settingsStore';
 import { useSheetGroupListStore } from '@/application/stores/sheetGroupListStore';
 import { useSheetListStore } from '@/application/stores/sheetListStore';
 import { createPlayerLookup } from '@/domain/models/playerLookup';
+import { findSeries } from '@/domain/models/series';
+import type { RootStackParamList } from '@/navigation/types';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
 
 export function GroupRankingsScreen({ groupId }: { groupId: string }) {
   const { t } = useTranslation();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const groupsLoading = useSheetGroupListStore((s) => s.loading);
   const groups = useSheetGroupListStore((s) => s.groups);
   const refreshGroups = useSheetGroupListStore((s) => s.refresh);
@@ -47,6 +53,8 @@ export function GroupRankingsScreen({ groupId }: { groupId: string }) {
   const [applySubstitutions, setApplySubstitutions] = useState(true);
 
   const group = groups.find((g) => g.id === groupId);
+  const series =
+    group?.series === undefined ? null : findSeries(groups, group.series.id);
   const settings =
     settingsState.status === 'data' ? settingsState.value : appSettingsFallback;
 
@@ -84,18 +92,32 @@ export function GroupRankingsScreen({ groupId }: { groupId: string }) {
     rankings.totalPoints.length === 0 &&
     rankings.wonSoli.length === 0;
 
+  const seriesButton =
+    series === null ? null : (
+      <Button
+        mode="outlined"
+        icon="table-large"
+        style={{ alignSelf: 'flex-start' }}
+        onPress={() => navigation.navigate('SeriesStats', { seriesId: series.id })}
+      >
+        {t('groups.series.statsButton', { name: series.name })}
+      </Button>
+    );
+
   if (isEmpty) {
     return (
-      <View style={{ flex: 1, padding: 32, justifyContent: 'center' }}>
+      <View style={{ flex: 1, padding: 32, justifyContent: 'center', gap: 16 }}>
         <Text variant="bodyMedium" style={{ textAlign: 'center' }}>
           {t('groups.rankings.empty')}
         </Text>
+        {seriesButton}
       </View>
     );
   }
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }}>
+      {seriesButton}
       {hasSubstitutions && (
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <Text variant="bodyLarge">{t('groups.rankings.applySubstitutions')}</Text>

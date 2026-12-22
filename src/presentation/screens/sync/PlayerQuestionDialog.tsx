@@ -10,6 +10,7 @@ import { nameKey } from '@/application/sync/syncingRepositories';
 import { playerDisplayName, type Player } from '@/domain/models/player';
 import { useSyncTick } from '@/presentation/hooks/useSyncTick';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
+import { MAX_TEXT_LENGTH } from '@/presentation/inputLimits';
 import { isStaleResolveError } from '@/presentation/screens/sync/decisionText';
 import {
   duplicateChoice,
@@ -223,6 +224,7 @@ function QuestionDialog({
             <TextInput
               mode="outlined"
               label={t('sync.questionNewNameLabel')}
+              maxLength={MAX_TEXT_LENGTH}
               value={newName}
               onChangeText={setNewName}
               error={nameTaken}
@@ -367,6 +369,7 @@ function DuplicateDialog({
             <TextInput
               mode="outlined"
               label={t('sync.duplicateRenameLabel')}
+              maxLength={MAX_TEXT_LENGTH}
               value={step.name}
               onChangeText={(name) => setStep({ ...step, name })}
               autoFocus

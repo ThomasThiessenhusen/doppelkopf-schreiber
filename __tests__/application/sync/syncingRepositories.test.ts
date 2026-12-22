@@ -153,6 +153,21 @@ describe('Erfassung an der Repository-Grenze', () => {
     });
   });
 
+  test('Serie zuordnen, umbenennen und aufloesen erzeugt je einen group-Eintrag', async () => {
+    await useSheetGroupListStore.getState().refresh();
+    const store = useSheetGroupListStore.getState();
+    await store.setSeries('grp', { id: 's1', name: 'Donnerstag' });
+    await useSheetGroupListStore.getState().renameSeries('s1', 'Donnerstagsrunde');
+    await useSheetGroupListStore.getState().dissolveSeries('s1');
+    const out = await outbox();
+    expect(out.map((e) => (e.change.payload as { series: unknown }).series)).toEqual([
+      { id: 's1', name: 'Donnerstag' },
+      { id: 's1', name: 'Donnerstagsrunde' },
+      null,
+    ]);
+    expect(useSheetGroupListStore.getState().groups.find((g) => g.id === 'grp')?.series).toBeUndefined();
+  });
+
   test('lokales Loeschen der Gruppe sendet nichts (Cascade)', async () => {
     await repositories.rawGameSheet().save(sheetWith([mkGame()]));
     await useSheetStore.getState().load('sh1');

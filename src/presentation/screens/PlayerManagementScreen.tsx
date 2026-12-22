@@ -22,6 +22,7 @@ import {
 } from '@/domain/models/player';
 import { usePlayerListStore } from '@/application/stores/playerListStore';
 import { useTranslation } from '@/presentation/i18n/useTranslation';
+import { MAX_TEXT_LENGTH } from '@/presentation/inputLimits';
 import { repositories } from '@/application/stores/repositories';
 import {
   PlayerReferencedError,
@@ -267,6 +268,7 @@ export function PlayerManagementScreen() {
           <Dialog.Content>
             <TextInput
               label={t('players.playerNameLabel')}
+              maxLength={MAX_TEXT_LENGTH}
               value={form.playerName}
               onChangeText={(v) =>
                 setForm({ ...form, playerName: v, playerNameError: null })
@@ -280,12 +282,14 @@ export function PlayerManagementScreen() {
             </HelperText>
             <TextInput
               label={t('players.firstNameLabel')}
+              maxLength={MAX_TEXT_LENGTH}
               value={form.firstName}
               onChangeText={(v) => setForm({ ...form, firstName: v })}
               mode="outlined"
             />
             <TextInput
               label={t('players.lastNameLabel')}
+              maxLength={MAX_TEXT_LENGTH}
               value={form.lastName}
               onChangeText={(v) => setForm({ ...form, lastName: v })}
               mode="outlined"

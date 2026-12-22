@@ -5,6 +5,7 @@ export type RootStackParamList = {
   AddGame: { sheetId: string; gameId?: string };
   Groups: undefined;
   GroupRankings: { groupId: string };
+  SeriesStats: { seriesId: string };
   Players: undefined;
   Settings: undefined;
   JoinGroup: { key?: string } | undefined;
